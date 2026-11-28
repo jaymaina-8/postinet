@@ -20,3 +20,4 @@ export function getInstagramConfig() {
 
   return config as Record<keyof typeof config, string>;
 }
+

@@ -80,3 +80,4 @@ export async function DELETE(request: NextRequest) {
   if (error) return NextResponse.json({ error: "Disconnect failed" }, { status: 500 });
   return NextResponse.json({ disconnected: true });
 }
+

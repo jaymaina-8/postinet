@@ -44,6 +44,7 @@ export function getSafeNext(next: string | null | undefined, fallback: string = 
   // Reject protocol-relative URLs ("//evil.com") and any full URLs.
   if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return fallback;
   if (trimmed.includes("://")) return fallback;
+  if (/[\\\u0000-\u001f\u007f]/.test(trimmed)) return fallback;
 
   return trimmed;
 }

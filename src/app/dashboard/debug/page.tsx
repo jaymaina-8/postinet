@@ -1,5 +1,7 @@
 "use client";
 
+import { fetchFacebookAccounts } from "@/lib/facebook/account-metadata";
+
 import { useEffect, useState } from "react";
 import supabase from "@/lib/supabaseClient";
 
@@ -38,9 +40,7 @@ export default function DebugPage() {
       const fbData = await fbResponse.json();
 
       // Get all connected accounts from Supabase directly
-      const { data: accounts, error: accountsError } = await supabase
-        .from("connected_accounts")
-        .select("*");
+      const { data: accounts, error: accountsError } = await fetchFacebookAccounts();
 
       setStatus({
         user: {

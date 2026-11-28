@@ -1,4 +1,6 @@
 "use client";
+
+import { fetchFacebookAccounts } from "@/lib/facebook/account-metadata";
 import React, { Suspense, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import supabase from "@/lib/supabaseClient";
@@ -189,12 +191,8 @@ function OnboardingContent() {
     const checks = await Promise.all(
       enforceable.map(async (p) => {
         if (p === "facebook") {
-          const res = await supabase
-            .from("connected_accounts")
-            .select("id, facebook_page_access_token")
-            .eq("user_id", userId)
-            .eq("platform", "facebook");
-          const ok = (res.data || []).some((row: any) => row.facebook_page_access_token != null);
+          const res = await fetchFacebookAccounts();
+          const ok = (res.data || []).some((row: any) => row.connected);
           return ok ? 1 : 0;
         }
         if (p === "youtube") {

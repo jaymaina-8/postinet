@@ -30,10 +30,6 @@ const nextConfig = {
   },
   // Ensure proper routing
   trailingSlash: false,
-  typescript: {
-    // Avoid Next.js 16 generated validator type error (RouteHandlerConfig used as value)
-    ignoreBuildErrors: true,
-  },
   // Increase body size limit for file uploads (10GB for large videos)
   experimental: {
     serverActions: {
@@ -44,7 +40,7 @@ const nextConfig = {
   // These warnings occur when browser devtools inspect params/searchParams
   logging: {
     fetches: {
-      fullUrl: true,
+      fullUrl: false,
     },
   },
 }

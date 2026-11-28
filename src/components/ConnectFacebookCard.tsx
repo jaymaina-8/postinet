@@ -1,5 +1,7 @@
 "use client";
 
+import { fetchFacebookAccount } from "@/lib/facebook/account-metadata";
+
 import { useEffect, useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -11,7 +13,7 @@ type ConnectedAccount = {
   id: string;
   platform_username: string | null;
   facebook_page_name: string | null;
-  facebook_page_access_token: string | null;
+  connected: boolean;
   created_at: string;
   expires_at: number | null;
 };
@@ -62,23 +64,11 @@ export default function ConnectFacebookCard() {
       // Try fetching with all columns, fall back to basic if some don't exist
       let accountData = null;
       
-      const result = await supabase
-        .from("connected_accounts")
-        .select("id, platform_username, facebook_page_name, facebook_page_access_token, created_at, expires_at")
-        .eq("user_id", session.user.id)
-        .eq("platform", PLATFORMS.FACEBOOK)
-        .not("facebook_page_access_token", "is", null)
-        .maybeSingle();
+      const result = await fetchFacebookAccount();
 
       if (result.error && result.error.message?.includes("does not exist")) {
         // Fallback: try with only basic columns
-        const fallbackResult = await supabase
-          .from("connected_accounts")
-          .select("id, facebook_page_access_token, created_at")
-          .eq("user_id", session.user.id)
-          .eq("platform", PLATFORMS.FACEBOOK)
-          .not("facebook_page_access_token", "is", null)
-          .maybeSingle();
+        const fallbackResult = await fetchFacebookAccount();
         
         if (fallbackResult.data) {
           accountData = {

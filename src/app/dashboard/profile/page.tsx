@@ -1,5 +1,7 @@
 "use client";
 
+import { fetchFacebookAccounts } from "@/lib/facebook/account-metadata";
+
 /**
  * Profile page: email, created date, connected platforms summary, Change password, Log out.
  * Uses same dashboard shell (layout.tsx).
@@ -29,11 +31,8 @@ export default function ProfilePage() {
         setEmail(user.email ?? null);
         setCreatedAt(user.created_at ? new Date(user.created_at).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" }) : null);
 
-        const { data: accounts } = await supabase
-          .from("connected_accounts")
-          .select("platform, facebook_page_access_token")
-          .eq("user_id", user.id);
-        const fbConnected = accounts?.some((a) => a.platform === PLATFORMS.FACEBOOK && a.facebook_page_access_token) ?? false;
+        const { data: accounts } = await fetchFacebookAccounts();
+        const fbConnected = accounts?.some((a) => a.platform === PLATFORMS.FACEBOOK && a.connected) ?? false;
         const ytRows = await supabase.from("platform_accounts").select("id").eq("user_id", user.id).eq("platform", PLATFORMS.YOUTUBE);
         const ytConnected = (ytRows.data?.length ?? 0) > 0;
         const platforms: string[] = [];

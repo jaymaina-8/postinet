@@ -49,3 +49,4 @@ export function validateInstagramMedia(media: InstagramMediaInput[]) {
   if (media.length === 1) return media[0].type === "video" ? "reel" : "image";
   return "carousel";
 }
+
