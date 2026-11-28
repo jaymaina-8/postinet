@@ -5,6 +5,7 @@
  * Retry shown only when post is actually retryable (e.g. failed).
  */
 import React, { Suspense, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import supabase from '@/lib/supabaseClient';
 import { formatError } from '@/lib/utils';
@@ -17,6 +18,8 @@ interface Post {
   title?: string | null;
   media_url: string | null;
   platform: string | null;
+  platform_account_id?: string | null;
+  published_once?: boolean | null;
   ai_caption: string | null;
   ai_hashtags: string | null;
   scheduled_at: string | null;
@@ -296,6 +299,11 @@ function HistoryPageContent() {
                       )}
                     </div>
                     <p className="text-zinc-100">{post.title || post.content || "Untitled post"}</p>
+                    {post.status === "draft" && post.platform_account_id && post.published_once === false &&
+                      !post.provider_post_id && !post.platform_post_id && (
+                        <Link href={`/dashboard/create?draft=${encodeURIComponent(post.id)}`}
+                          className="text-sm text-emerald-300 hover:underline">Edit draft</Link>
+                    )}
                     {post.platform === "youtube" &&
                       post.yt_processing_status &&
                       ["processing", "uploaded"].includes(post.yt_processing_status) && (

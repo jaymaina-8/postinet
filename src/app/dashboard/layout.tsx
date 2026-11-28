@@ -1,5 +1,7 @@
 "use client";
 
+import { fetchFacebookAccounts } from "@/lib/facebook/account-metadata";
+
 /**
  * Dashboard composition map:
  * - This layout: auth check, PageScopeProvider, Topbar, Sidebar (desktop lg), MobileSidebarDrawer (mobile), main content.
@@ -85,11 +87,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
         if (!onAccountsPage && !onboardingTesting && enforceable.length > 0) {
           const [{ data: fbRows }, { data: ytRows }] = await Promise.all([
             enforceable.includes("facebook")
-              ? supabase
-                  .from("connected_accounts")
-                  .select("id, facebook_page_access_token")
-                  .eq("user_id", user.id)
-                  .eq("platform", "facebook")
+              ? fetchFacebookAccounts()
               : Promise.resolve({ data: [] as any[] }),
             enforceable.includes("youtube")
               ? supabase
@@ -101,7 +99,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
           ]);
 
           const fbConnected = (fbRows || []).some(
-            (r: any) => r.facebook_page_access_token != null
+            (r: any) => r.connected
           );
           const ytConnected = (ytRows || []).length > 0;
           const hasAny = fbConnected || ytConnected;

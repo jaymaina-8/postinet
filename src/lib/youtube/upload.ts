@@ -1,3 +1,5 @@
+import { requirePublishing } from '../publishing-policy';
+
 type UploadInput = {
   accessToken: string;
   title: string;
@@ -63,6 +65,7 @@ async function uploadWithRetry(
 }
 
 export async function uploadYouTubeVideo(input: UploadInput): Promise<UploadResult> {
+  requirePublishing();
   const metadata = {
     snippet: {
       title: input.title,

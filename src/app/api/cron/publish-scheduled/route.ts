@@ -5,6 +5,8 @@ import { PLATFORMS } from '@/lib/platforms';
 import { postToFacebook } from '@/lib/facebook/postToFacebook';
 import { fetchYouTubeVideoStatus, refreshYouTubeAccessToken } from '@/lib/youtube/client';
 import { uploadYouTubeVideo } from '@/lib/youtube/upload';
+import { InstagramProviderError } from '@/lib/instagram/client';
+import { publishInstagramPost } from '@/lib/instagram/publish';
 
 /**
  * Cron is stateless; scheduling is database-driven.
@@ -31,7 +33,11 @@ function getMediaKind(mediaUrl?: string | null) {
   return 'unknown';
 }
 
+import { publishingUnavailable } from "@/lib/publishing-policy";
+
 export async function POST(request: Request) {
+  const unavailable = publishingUnavailable();
+  if (unavailable) return unavailable;
   if (!process.env.CRON_SECRET) {
     console.error('[CRON] Missing CRON_SECRET configuration');
     return NextResponse.json(
@@ -64,6 +70,7 @@ export async function POST(request: Request) {
         published_once,
         content,
         media_url,
+        media_items,
         title,
         description,
         visibility,
@@ -72,7 +79,7 @@ export async function POST(request: Request) {
       )
       .eq('status', 'scheduled')
       .eq('published_once', false)
-      .in('platform', [PLATFORMS.FACEBOOK, PLATFORMS.YOUTUBE])
+      .in('platform', [PLATFORMS.FACEBOOK, PLATFORMS.YOUTUBE, PLATFORMS.INSTAGRAM])
       .lte('scheduled_at', safetyUpperIso)
       .gte('scheduled_at', graceLowerIso)
       .order('scheduled_at', { ascending: true });
@@ -100,6 +107,8 @@ export async function POST(request: Request) {
     let youtubeFailedCount = 0;
     let fbPublishedCount = 0;
     let fbFailedCount = 0;
+    let instagramPublishedCount = 0;
+    let instagramFailedCount = 0;
 
     for (const scheduledPost of scheduledPosts) {
       const processedAt = new Date().toISOString();
@@ -243,6 +252,80 @@ export async function POST(request: Request) {
             throw postUpdateError;
           }
           fbFailedCount += 1;
+        }
+        continue;
+      }
+
+      if (scheduledPost.platform === PLATFORMS.INSTAGRAM) {
+        const { data: account } = await supabaseAdmin
+          .from('platform_accounts')
+          .select('id, platform_account_id, connection_status')
+          .eq('user_id', scheduledPost.user_id)
+          .eq('platform', PLATFORMS.INSTAGRAM)
+          .eq('platform_account_id', scheduledPost.platform_account_id || '')
+          .maybeSingle();
+        const { data: credential } = account
+          ? await supabaseAdmin
+              .from('platform_account_credentials')
+              .select('access_token')
+              .eq('platform_account_id', account.id)
+              .eq('user_id', scheduledPost.user_id)
+              .maybeSingle()
+          : { data: null };
+
+        if (!account || account.connection_status !== 'connected' || !credential?.access_token) {
+          await supabaseAdmin.from('posts').update({
+            status: 'failed',
+            provider_status: 'reconnect_required',
+            error_message: 'Instagram account must be reconnected',
+            updated_at: processedAt,
+          }).eq('id', scheduledPost.id);
+          instagramFailedCount += 1;
+          continue;
+        }
+
+        const storedMedia = Array.isArray(scheduledPost.media_items)
+          ? scheduledPost.media_items
+          : scheduledPost.media_url
+            ? [{ url: scheduledPost.media_url, type: mediaKind === 'video' ? 'video' : 'image' }]
+            : [];
+        try {
+          const receipt = await publishInstagramPost({
+            accountId: account.platform_account_id,
+            accessToken: credential.access_token,
+            caption: scheduledPost.content || '',
+            media: storedMedia,
+          });
+          await supabaseAdmin.from('posts').update({
+            status: 'published',
+            provider_status: 'published',
+            error_message: null,
+            published_once: true,
+            posted_at: processedAt,
+            published_at: processedAt,
+            provider_post_id: receipt.providerMediaId,
+            platform_post_id: receipt.providerMediaId,
+            provider_container_id: receipt.containerId,
+            provider_receipt: receipt,
+            updated_at: processedAt,
+          }).eq('id', scheduledPost.id);
+          instagramPublishedCount += 1;
+        } catch (postError) {
+          const providerError = postError instanceof InstagramProviderError ? postError : null;
+          await supabaseAdmin.from('posts').update({
+            status: providerError?.ambiguous ? 'publishing' : 'failed',
+            provider_status: providerError?.ambiguous ? 'outcome_unknown' : 'failed',
+            error_message: postError instanceof Error ? postError.message : 'Instagram publishing failed',
+            provider_receipt: providerError ? {
+              code: providerError.code,
+              subcode: providerError.subcode,
+              transient: providerError.transient,
+              rate_limited: providerError.rateLimited,
+              ambiguous: providerError.ambiguous,
+            } : null,
+            updated_at: processedAt,
+          }).eq('id', scheduledPost.id);
+          instagramFailedCount += 1;
         }
         continue;
       }
@@ -479,13 +562,15 @@ export async function POST(request: Request) {
     return NextResponse.json({
       ok: true,
       processed: claimedCount,
-      published: youtubePublishedCount + fbPublishedCount,
-      failed: youtubeFailedCount + fbFailedCount,
+      published: youtubePublishedCount + fbPublishedCount + instagramPublishedCount,
+      failed: youtubeFailedCount + fbFailedCount + instagramFailedCount,
       run_id: runId,
       youtube_published_count: youtubePublishedCount,
       youtube_failed_count: youtubeFailedCount,
       fb_published_count: fbPublishedCount,
       fb_failed_count: fbFailedCount,
+      instagram_published_count: instagramPublishedCount,
+      instagram_failed_count: instagramFailedCount,
     });
   } catch (error: any) {
     console.error('[CRON] Scheduled publish error:', error);

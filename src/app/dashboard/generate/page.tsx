@@ -1,5 +1,7 @@
 "use client";
 
+import { fetchFacebookAccounts } from "@/lib/facebook/account-metadata";
+
 import React, { useEffect, useMemo, useState } from "react";
 import supabase from "@/lib/supabaseClient";
 import { PLATFORMS } from "@/lib/platforms";
@@ -56,10 +58,7 @@ export default function CreateContentPage() {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) return;
       const [facebookResult, youtubeResult] = await Promise.all([
-        supabase
-          .from("connected_accounts")
-          .select("platform, facebook_page_access_token")
-          .eq("user_id", session.user.id),
+        fetchFacebookAccounts(),
         supabase
           .from("platform_accounts")
           .select("platform")
@@ -70,7 +69,7 @@ export default function CreateContentPage() {
       if (facebookResult.error || youtubeResult.error) return;
       const platforms = [
         ...(facebookResult.data || [])
-          .filter((acc) => (acc.platform === PLATFORMS.FACEBOOK ? acc.facebook_page_access_token != null : true))
+          .filter((acc) => (acc.platform === PLATFORMS.FACEBOOK ? acc.connected : true))
           .map((acc) => acc.platform),
         ...(youtubeResult.data || []).map((acc) => acc.platform),
       ];

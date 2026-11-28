@@ -27,28 +27,10 @@ export default function TemplatesPage() {
     try {
       setLoading(true);
       
-      // Try to fetch with is_custom ordering (new schema)
-      let { data, error } = await supabase
-        .from('templates')
-        .select('*')
-        .order('is_custom', { ascending: true })
-        .order('created_at', { ascending: false });
-
-      // If error is about missing column, try without is_custom ordering
-      if (error && (error.message?.includes('is_custom') || error.code === '42703')) {
-        const fallbackResult = await supabase
-          .from('templates')
-          .select('*')
-          .order('created_at', { ascending: false });
-        
-        if (fallbackResult.error) throw fallbackResult.error;
-        
-        // Add default is_custom = false for old schema
-        setTemplates((fallbackResult.data || []).map(t => ({ ...t, is_custom: false })));
-      } else {
-        if (error) throw error;
-        setTemplates(data || []);
-      }
+      const response = await fetch('/api/templates', { cache: 'no-store' });
+      if (!response.ok) throw new Error('Failed to load templates');
+      const { templates } = await response.json();
+      setTemplates(templates);
     } catch (error: any) {
       console.error('Error fetching templates:', {
         message: error?.message || 'Unknown error',

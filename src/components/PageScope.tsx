@@ -1,5 +1,7 @@
 "use client";
 
+import { fetchFacebookAccounts } from "@/lib/facebook/account-metadata";
+
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import supabase from "@/lib/supabaseClient";
@@ -50,18 +52,14 @@ export function PageScopeProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      const [facebookResult, youtubeResult] = await Promise.all([
-        supabase
-          .from("connected_accounts")
-          .select("id, facebook_page_id, facebook_page_name, facebook_page_access_token")
-          .eq("user_id", session.user.id)
-          .eq("platform", PLATFORMS.FACEBOOK)
-          .not("facebook_page_access_token", "is", null),
+      const [facebookResult, youtubeResult, instagramResponse] = await Promise.all([
+        fetchFacebookAccounts(),
         supabase
           .from("platform_accounts")
           .select("id, platform_account_id, display_name, platform")
           .eq("user_id", session.user.id)
           .eq("platform", PLATFORMS.YOUTUBE),
+        fetch("/api/instagram/accounts"),
       ]);
 
       if (facebookResult.error && !facebookResult.error.message?.includes("does not exist")) {
@@ -88,7 +86,19 @@ export function PageScopeProvider({ children }: { children: React.ReactNode }) {
         recordId: account.id as string,
       }));
 
-      setAccounts([...facebookAccounts, ...youtubeAccounts]);
+      const instagramBody = await instagramResponse.json().catch(() => ({ accounts: [] }));
+      const instagramAccounts = instagramResponse.ok
+        ? (instagramBody.accounts || [])
+            .filter((account: any) => account.connection_status === "connected")
+            .map((account: any) => ({
+              platform: PLATFORMS.INSTAGRAM,
+              accountId: account.platform_account_id as string,
+              name: account.username ? `@${account.username}` : account.display_name || "Instagram Account",
+              recordId: account.id as string,
+            }))
+        : [];
+
+      setAccounts([...facebookAccounts, ...youtubeAccounts, ...instagramAccounts]);
     } finally {
       setLoading(false);
     }
@@ -161,7 +171,11 @@ export function PageScopeIndicator() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span>
           Creating for: <span className="font-medium text-zinc-100">{selectedAccount.name}</span> (
-          {selectedAccount.platform === PLATFORMS.FACEBOOK ? "Facebook" : "YouTube"})
+          {selectedAccount.platform === PLATFORMS.FACEBOOK
+            ? "Facebook"
+            : selectedAccount.platform === PLATFORMS.INSTAGRAM
+              ? "Instagram"
+              : "YouTube"})
         </span>
         <button
           type="button"
@@ -187,7 +201,7 @@ export function PageGate({ children }: { children: React.ReactNode }) {
       <div className="max-w-xl mx-auto mt-12 bg-zinc-900/60 border border-zinc-800 rounded-xl p-8 text-center">
         <h2 className="text-xl font-semibold text-zinc-100 mb-2">Connect a destination</h2>
         <p className="text-zinc-400 mb-6">
-          Connect a Facebook Page or YouTube Channel before creating or scheduling content.
+          Connect a Facebook Page, Instagram professional account, or YouTube Channel before creating or scheduling content.
         </p>
         <Link
           href="/dashboard/accounts"
@@ -216,7 +230,11 @@ export function PageGate({ children }: { children: React.ReactNode }) {
             >
               <span className="font-medium text-zinc-100">{account.name}</span>
               <span className="text-sm text-zinc-400">
-                {account.platform === PLATFORMS.FACEBOOK ? "Facebook" : "YouTube"}
+                {account.platform === PLATFORMS.FACEBOOK
+                  ? "Facebook"
+                  : account.platform === PLATFORMS.INSTAGRAM
+                    ? "Instagram"
+                    : "YouTube"}
               </span>
             </button>
           ))}

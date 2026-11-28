@@ -8,7 +8,11 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
  * POST: Post content to Facebook
  * Accepts { content, imageUrl? } and posts to connected Facebook Page
  */
+import { publishingUnavailable } from "@/lib/publishing-policy";
+
 export async function POST(req: NextRequest) {
+  const unavailable = publishingUnavailable();
+  if (unavailable) return unavailable;
   try {
     const supabase = await createSupabaseServerClient();
     const {

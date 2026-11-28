@@ -20,6 +20,14 @@ pnpm-debug.log*
 
 # Local env files (secrets)
 .env
+.env.*
+database-audit/
+credentials/
+*.pem
+*.key
+*.p12
+*.pfx
+*.log.*
 .env.*.local
 .env.local
 .env.development.local

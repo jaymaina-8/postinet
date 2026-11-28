@@ -9,8 +9,12 @@ import { uploadYouTubeVideo } from "@/lib/youtube/upload";
  * POST: Publish a YouTube video
  * Accepts { postId } and publishes server-side
  */
+import { publishingUnavailable } from "@/lib/publishing-policy";
+
 export async function POST(req: NextRequest) {
-  let postId: string | null = null;
+  const unavailable = publishingUnavailable();
+  if (unavailable) return unavailable;
+  let claim: { postId: string; userId: string } | undefined;
   try {
     const supabase = await createSupabaseServerClient();
     const {
@@ -21,7 +25,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    postId = body?.postId || null;
+    const postId = typeof body?.postId === "string" ? body.postId : null;
 
     if (!postId) {
       return NextResponse.json({ error: "postId is required" }, { status: 400 });
@@ -68,13 +72,30 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "YouTube account not connected" }, { status: 400 });
     }
 
+    const { data: claimed, error: claimError } = await supabaseAdmin
+      .from("posts")
+      .update({ status: "publishing" })
+      .eq("id", postId)
+      .eq("user_id", user.id)
+      .eq("platform", PLATFORMS.YOUTUBE)
+      .eq("platform_account_id", post.platform_account_id)
+      .eq("published_once", false)
+      .in("status", ["draft", "failed"])
+      .select("id")
+      .maybeSingle();
+    if (claimError || !claimed) {
+      return NextResponse.json({ error: "Post is unavailable for publishing" }, { status: 409 });
+    }
+    claim = { postId, userId: user.id };
+
     const { accessToken, expiresIn } = await refreshYouTubeAccessToken(account.refresh_token);
     const tokenExpiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
 
     await supabaseAdmin
       .from("platform_accounts")
       .update({ access_token: accessToken, token_expires_at: tokenExpiresAt })
-      .eq("id", account.id);
+      .eq("id", account.id)
+      .eq("user_id", user.id);
 
     const uploadResult = await uploadYouTubeVideo({
       accessToken,
@@ -108,7 +129,7 @@ export async function POST(req: NextRequest) {
       .from("posts")
       .update({
         status: nextStatus,
-        published_once: true,
+        published_once: !isProcessingFailed,
         posted_at: isProcessingSucceeded ? nowIso : null,
         published_at: isProcessingSucceeded ? nowIso : null,
         provider_post_id: uploadResult.videoId,
@@ -120,7 +141,9 @@ export async function POST(req: NextRequest) {
         yt_last_checked_at: nowIso,
         error_message: isProcessingFailed ? failureReason || "YouTube processing failed" : null,
       })
-      .eq("id", post.id);
+      .eq("id", post.id)
+      .eq("user_id", user.id)
+      .eq("status", "publishing");
 
     return NextResponse.json({
       success: true,
@@ -130,11 +153,14 @@ export async function POST(req: NextRequest) {
     });
   } catch (error: any) {
     console.error("YouTube post error:", error);
-    if (postId) {
+    if (claim) {
       await supabaseAdmin
         .from("posts")
         .update({ status: "failed", error_message: error.message || "Failed to post to YouTube" })
-        .eq("id", postId);
+        .eq("id", claim.postId)
+        .eq("user_id", claim.userId)
+        .eq("status", "publishing")
+        .eq("published_once", false);
     }
     return NextResponse.json(
       { error: error.message || "Failed to post to YouTube" },

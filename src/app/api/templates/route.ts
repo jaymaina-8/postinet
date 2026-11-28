@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import supabaseAdmin from '@/lib/supabaseAdmin';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 
 // GET: Fetch all templates (predefined + user's custom templates)
@@ -14,9 +13,10 @@ export async function GET(req: NextRequest) {
     }
 
     // Get all templates (predefined + user's custom)
-    const { data: templates, error } = await supabaseAdmin
+    const { data: templates, error } = await supabase
       .from('templates')
       .select('*')
+      .or(`and(is_predefined.eq.true,user_id.is.null),and(user_id.eq.${user.id},is_custom.eq.true,is_predefined.eq.false)`)
       .order('is_custom', { ascending: true })
       .order('created_at', { ascending: false });
 
@@ -55,7 +55,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { data: template, error } = await supabaseAdmin
+    const { data: template, error } = await supabase
       .from('templates')
       .insert({
         title,
@@ -102,7 +102,7 @@ export async function PUT(req: NextRequest) {
     }
 
     // Verify the template belongs to the user and is custom
-    const { data: existingTemplate, error: fetchError } = await supabaseAdmin
+    const { data: existingTemplate, error: fetchError } = await supabase
       .from('templates')
       .select('id, user_id, is_custom')
       .eq('id', id)
@@ -122,11 +122,13 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    const { data: template, error } = await supabaseAdmin
+    const { data: template, error } = await supabase
       .from('templates')
       .update({ title, prompt })
       .eq('id', id)
       .eq('user_id', user.id)
+      .eq('is_custom', true)
+      .eq('is_predefined', false)
       .select()
       .single();
 
@@ -166,7 +168,7 @@ export async function DELETE(req: NextRequest) {
     }
 
     // Verify the template belongs to the user and is custom
-    const { data: existingTemplate, error: fetchError } = await supabaseAdmin
+    const { data: existingTemplate, error: fetchError } = await supabase
       .from('templates')
       .select('id, user_id, is_custom')
       .eq('id', id)
@@ -186,11 +188,13 @@ export async function DELETE(req: NextRequest) {
       );
     }
 
-    const { error } = await supabaseAdmin
+    const { error } = await supabase
       .from('templates')
       .delete()
       .eq('id', id)
-      .eq('user_id', user.id);
+      .eq('user_id', user.id)
+      .eq('is_custom', true)
+      .eq('is_predefined', false);
 
     if (error) {
       throw error;

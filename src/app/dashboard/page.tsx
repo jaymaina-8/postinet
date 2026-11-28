@@ -1,5 +1,7 @@
 "use client";
 
+import { fetchFacebookAccounts } from "@/lib/facebook/account-metadata";
+
 /**
  * Creator Home dashboard. Composition: Hero, PrimaryActionCard (Start a post),
  * secondary links, NeedsAttentionCard (if failures), Your latest posts + right column
@@ -20,7 +22,7 @@ interface ConnectedAccount {
   platform: string;
   facebook_page_name: string | null;
   platform_username: string | null;
-  facebook_page_access_token?: string | null;
+  connected?: boolean;
 }
 
 interface UserStats {
@@ -125,10 +127,7 @@ export default function DashboardPage() {
       }
 
       let accounts: ConnectedAccount[] = [];
-      const accountsResult = await supabase
-        .from("connected_accounts")
-        .select("platform, facebook_page_name, platform_username, facebook_page_access_token")
-        .eq("user_id", session.user.id);
+      const accountsResult = await fetchFacebookAccounts();
 
       if (accountsResult.error && accountsResult.error.message?.includes("does not exist")) {
         const fallbackResult = await supabase.from("connected_accounts").select("platform");
@@ -146,7 +145,7 @@ export default function DashboardPage() {
       const connectedPlatforms =
         accounts
           .filter((a: ConnectedAccount) => {
-            if (a.platform === PLATFORMS.FACEBOOK) return a.facebook_page_access_token != null;
+            if (a.platform === PLATFORMS.FACEBOOK) return a.connected;
             return true;
           })
           .map((a: ConnectedAccount) => a.platform) || [];

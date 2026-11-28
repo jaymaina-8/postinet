@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import supabase from "@/lib/supabaseClient";
 import { PLATFORMS } from "@/lib/platforms";
 import { PageGate, usePageScope } from "@/components/PageScope";
@@ -19,20 +19,33 @@ type Destination = {
 };
 
 export default function CreatePage() {
+  return <Suspense fallback={<p className="p-6 text-zinc-400">Loading composer...</p>}><CreateFromUrl /></Suspense>;
+}
+
+function CreateFromUrl() {
+  const draftId = useSearchParams().get("draft");
+  return <Composer key={draftId ?? "new"} draftId={draftId} />;
+}
+
+function Composer({ draftId }: { draftId: string | null }) {
   const router = useRouter();
   const { accounts, selectedAccount } = usePageScope();
   const [selectedDestinations, setSelectedDestinations] = useState<Destination[]>([]);
   const hasYouTube = selectedDestinations.some((dest) => dest.platform === PLATFORMS.YOUTUBE);
   const hasFacebook = selectedDestinations.some((dest) => dest.platform === PLATFORMS.FACEBOOK);
+  const hasInstagram = selectedDestinations.some((dest) => dest.platform === PLATFORMS.INSTAGRAM);
+  const hasCaptionDestination = hasFacebook || hasInstagram;
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [visibility, setVisibility] = useState<"public" | "unlisted" | "private">("private");
   const [caption, setCaption] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [additionalFiles, setAdditionalFiles] = useState<File[]>([]);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [uploadedMediaUrl, setUploadedMediaUrl] = useState<string | null>(null);
+  const [uploadedMediaItems, setUploadedMediaItems] = useState<Array<{ url: string; type: "image" | "video" }>>([]);
   const [postMode, setPostMode] = useState<PostMode>("now");
   const [uploadType, setUploadType] = useState<YouTubeUploadType>("video");
   const [scheduledDate, setScheduledDate] = useState("");
@@ -40,6 +53,43 @@ export default function CreatePage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [draftReady, setDraftReady] = useState(!draftId);
+  const draftIds = useRef(new Map<string, { id: string; saved: boolean }>());
+  const saving = useRef(false);
+
+  useEffect(() => {
+    if (!draftId) return;
+    const controller = new AbortController();
+    async function loadDraft() {
+      try {
+        const response = await fetch(`/api/posts/draft?id=${encodeURIComponent(draftId!)}`, {
+          signal: controller.signal, cache: "no-store",
+        });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || "Could not load draft.");
+        const draft = body.draft;
+        if (controller.signal.aborted) return;
+        setSelectedDestinations([{
+          platform: draft.platform, accountId: draft.platform_account_id, name: null, recordId: "",
+        }]);
+        setCaption(draft.content ?? "");
+        setTitle(draft.title ?? "");
+        setDescription(draft.description ?? "");
+        setVisibility(draft.visibility ?? "private");
+        setUploadType(draft.yt_upload_type ?? "video");
+        setUploadedMediaUrl(draft.media_url);
+        setUploadedMediaItems(draft.media_items?.length ? draft.media_items : draft.media_url
+          ? [{ url: draft.media_url, type: draft.media_type === "video" ? "video" : "image" }]
+          : []);
+        setDraftReady(true);
+      } catch (error) {
+        if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "Could not load draft.");
+      }
+    }
+    void loadDraft();
+    return () => controller.abort();
+  }, [draftId]);
 
   const allowedTypes = useMemo(
     () => (hasYouTube ? videoTypes : [...imageTypes, ...videoTypes]),
@@ -60,17 +110,26 @@ export default function CreatePage() {
     []
   );
 
-  const handleFileChange = (selectedFile: File | null) => {
-    if (!selectedFile) return;
-    if (!allowedTypes.includes(selectedFile.type)) {
+  const handleFileChange = (selectedFiles: File[]) => {
+    if (!selectedFiles.length) return;
+    if ((!hasInstagram && selectedFiles.length > 1) || selectedFiles.length > 10) {
+      setError(hasInstagram ? "Instagram carousels support up to 10 items." : "Choose one media file for this destination.");
+      return;
+    }
+    const invalidFile = selectedFiles.find((selectedFile) => !allowedTypes.includes(selectedFile.type));
+    if (invalidFile) {
       setError(hasYouTube ? "Unsupported file type. Please upload a video." : "Unsupported file type.");
       setFile(null);
+      setAdditionalFiles([]);
       setUploadedMediaUrl(null);
+      setUploadedMediaItems([]);
       return;
     }
     setError(null);
-    setFile(selectedFile);
+    setFile(selectedFiles[0]);
+    setAdditionalFiles(selectedFiles.slice(1));
     setUploadedMediaUrl(null);
+    setUploadedMediaItems([]);
     setUploadProgress(0);
   };
 
@@ -87,44 +146,39 @@ export default function CreatePage() {
       throw new Error("Please log in to upload media.");
     }
 
-    const fileExt = file.name.split(".").pop() || "bin";
-    const fileName = `${session.user.id}/${Date.now()}-${Math.random().toString(36).slice(2)}.${fileExt}`;
+    const filesToUpload = [file, ...additionalFiles];
+    const uploaded: Array<{ url: string; type: "image" | "video" }> = [];
+    for (let index = 0; index < filesToUpload.length; index += 1) {
+      const selectedFile = filesToUpload[index];
+      const fileExt = selectedFile.name.split(".").pop() || "bin";
+      const fileName = `${session.user.id}/${Date.now()}-${index}-${Math.random().toString(36).slice(2)}.${fileExt}`;
+      const { data, error: signedError } = await supabase.storage.from("content").createSignedUploadUrl(fileName);
+      if (signedError || !data?.signedUrl) throw new Error(signedError?.message || "Failed to create upload URL.");
 
-    const { data, error: signedError } = await supabase.storage
-      .from("content")
-      .createSignedUploadUrl(fileName);
-
-    if (signedError || !data?.signedUrl) {
-      throw new Error(signedError?.message || "Failed to create upload URL.");
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("PUT", data.signedUrl, true);
+        xhr.setRequestHeader("Content-Type", selectedFile.type || "application/octet-stream");
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable) {
+            setUploadProgress(Math.round(((index + event.loaded / event.total) / filesToUpload.length) * 100));
+          }
+        };
+        xhr.onload = () => xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error("Upload failed. Please try again."));
+        xhr.onerror = () => reject(new Error("Upload failed. Please try again."));
+        xhr.send(selectedFile);
+      });
+      const { data: publicUrlData } = supabase.storage.from("content").getPublicUrl(fileName);
+      uploaded.push({
+        url: publicUrlData.publicUrl,
+        type: selectedFile.type.startsWith("video/") ? "video" : "image",
+      });
     }
 
-    await new Promise<void>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open("PUT", data.signedUrl, true);
-      xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
-
-      xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable) {
-          setUploadProgress(Math.round((event.loaded / event.total) * 100));
-        }
-      };
-
-      xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300) {
-          resolve();
-        } else {
-          reject(new Error("Upload failed. Please try again."));
-        }
-      };
-
-      xhr.onerror = () => reject(new Error("Upload failed. Please try again."));
-      xhr.send(file);
-    });
-
-    const { data: publicUrlData } = supabase.storage.from("content").getPublicUrl(fileName);
-    setUploadedMediaUrl(publicUrlData.publicUrl);
+    setUploadedMediaUrl(uploaded[0].url);
+    setUploadedMediaItems(uploaded);
     setUploading(false);
-    return publicUrlData.publicUrl;
+    return { primaryUrl: uploaded[0].url, items: uploaded };
   };
 
   const handleUploadClick = async () => {
@@ -138,7 +192,7 @@ export default function CreatePage() {
   };
 
   useEffect(() => {
-    if (!selectedAccount) return;
+    if (draftId || !selectedAccount) return;
     setSelectedDestinations((prev) => {
       const exists = prev.some(
         (dest) =>
@@ -158,7 +212,7 @@ export default function CreatePage() {
         },
       ];
     });
-  }, [selectedAccount]);
+  }, [selectedAccount, draftId]);
 
   const toggleDestination = (destination: Destination) => {
     setSelectedDestinations((prev) => {
@@ -180,7 +234,11 @@ export default function CreatePage() {
     });
   };
 
-  const createDraftPost = async (destination: Destination, mediaUrl: string | null) => {
+  const createDraftPost = async (
+    destination: Destination,
+    mediaUrl: string | null,
+    mediaItems: Array<{ url: string; type: "image" | "video" }>,
+  ) => {
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) {
       throw new Error("Please log in to create a post.");
@@ -208,6 +266,7 @@ export default function CreatePage() {
       scheduled_at: null,
       published_at: null,
       published_once: false,
+      media_items: destination.platform === PLATFORMS.INSTAGRAM ? mediaItems : null,
     };
 
     const { data, error: insertError } = await supabase
@@ -235,7 +294,53 @@ export default function CreatePage() {
     return scheduledAtDate.toISOString();
   };
 
+  const handleSaveDraft = async () => {
+    if (saving.current || submitting || uploading || !draftReady) return;
+    if (!selectedDestinations.length) {
+      setError("Select a destination before saving a draft.");
+      return;
+    }
+    saving.current = true;
+    setSavingDraft(true);
+    setError(null);
+    setSuccess(null);
+    let savedCount = 0;
+    try {
+      const media = file && !uploadedMediaUrl ? (await uploadMedia()).items : uploadedMediaItems;
+      for (const destination of selectedDestinations) {
+        const key = JSON.stringify([destination.platform, destination.accountId]);
+        let draft = draftIds.current.get(key);
+        if (!draft) {
+          draft = { id: draftId ?? crypto.randomUUID(), saved: Boolean(draftId) };
+          draftIds.current.set(key, draft);
+        }
+        const response = await fetch("/api/posts/draft", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: draft.id, editing: draft.saved, platform: destination.platform,
+            accountId: destination.accountId, caption, title, description, visibility, uploadType,
+            media: destination.platform === PLATFORMS.INSTAGRAM ? media : media.slice(0, 1),
+          }),
+        });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || "Could not save draft.");
+        draft.saved = true;
+        savedCount += 1;
+      }
+      setSuccess(savedCount === 1 ? "Draft saved." : `${savedCount} drafts saved.`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not save draft.";
+      setError(savedCount ? `${savedCount} drafts saved. ${message}` : message);
+    } finally {
+      saving.current = false;
+      setSavingDraft(false);
+      setUploading(false);
+    }
+  };
+
   const handleSubmit = async (mode: PostMode) => {
+    if (draftId || saving.current) return;
     if (selectedDestinations.length === 0) {
       setError("Select at least one destination before publishing.");
       return;
@@ -252,6 +357,11 @@ export default function CreatePage() {
       }
     }
 
+    if (hasInstagram && !file && !uploadedMediaUrl) {
+      setError("Instagram requires an image or video.");
+      return;
+    }
+
     if (!hasYouTube && !caption.trim() && !file && !uploadedMediaUrl) {
       setError("Please add a caption or upload media.");
       return;
@@ -263,12 +373,15 @@ export default function CreatePage() {
 
     try {
       let mediaUrl = uploadedMediaUrl;
+      let mediaItems = uploadedMediaItems;
       if (file && !uploadedMediaUrl) {
-        mediaUrl = await uploadMedia();
+        const uploaded = await uploadMedia();
+        mediaUrl = uploaded.primaryUrl;
+        mediaItems = uploaded.items;
       }
 
       const createdPosts = await Promise.all(
-        selectedDestinations.map((destination) => createDraftPost(destination, mediaUrl || null))
+        selectedDestinations.map((destination) => createDraftPost(destination, mediaUrl || null, mediaItems))
       );
 
       if (mode === "schedule") {
@@ -291,7 +404,7 @@ export default function CreatePage() {
         }
 
         const destinationNames = selectedDestinations
-          .map((dest) => (dest.platform === PLATFORMS.FACEBOOK ? "Facebook" : "YouTube"))
+          .map((dest) => dest.platform === PLATFORMS.FACEBOOK ? "Facebook" : dest.platform === PLATFORMS.INSTAGRAM ? "Instagram" : "YouTube")
           .join(" + ");
         setSuccess(`Post scheduled for ${destinationNames}.`);
         router.push("/dashboard/schedule");
@@ -348,11 +461,31 @@ export default function CreatePage() {
               published_once: true,
             })
             .eq("id", post.id);
+        } else if (post.platform === PLATFORMS.INSTAGRAM) {
+          const destination = selectedDestinations.find(
+            (item) => item.platform === PLATFORMS.INSTAGRAM && item.accountId === post.platform_account_id,
+          );
+          if (!destination || !mediaUrl) throw new Error("Instagram destination or media is missing.");
+          const mediaType = file?.type?.startsWith("video/") ? "video" : "image";
+          const res = await fetch("/api/instagram/post", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              postId: post.id,
+              accountId: destination.recordId,
+              caption: caption.trim(),
+              media: mediaItems.length ? mediaItems : [{ url: mediaUrl, type: mediaType }],
+            }),
+          });
+          if (!res.ok) {
+            const body = await res.json().catch(() => ({}));
+            throw new Error(body.error || "Failed to publish Instagram post.");
+          }
         }
       }
 
       const destinationNames = selectedDestinations
-        .map((dest) => (dest.platform === PLATFORMS.FACEBOOK ? "Facebook" : "YouTube"))
+        .map((dest) => dest.platform === PLATFORMS.FACEBOOK ? "Facebook" : dest.platform === PLATFORMS.INSTAGRAM ? "Instagram" : "YouTube")
         .join(" + ");
       setSuccess(`Post sent to ${destinationNames}.`);
 
@@ -361,7 +494,9 @@ export default function CreatePage() {
       setVisibility("private");
       setCaption("");
       setFile(null);
+      setAdditionalFiles([]);
       setUploadedMediaUrl(null);
+      setUploadedMediaItems([]);
       setUploadProgress(0);
     } catch (err: any) {
       setError(err.message || "Something went wrong.");
@@ -374,7 +509,7 @@ export default function CreatePage() {
     <PageGate>
       <div className="max-w-6xl mx-auto pt-4 pb-8 space-y-6 sm:pt-5">
         <div>
-          <h1 className="text-3xl font-semibold text-white">Create post</h1>
+          <h1 className="text-3xl font-semibold text-white">{draftId ? "Edit draft" : "Create post"}</h1>
           <p className="text-zinc-400">Upload once, publish exactly once.</p>
         </div>
 
@@ -438,7 +573,7 @@ export default function CreatePage() {
                 </div>
               </>
             )}
-            {hasFacebook && (
+            {hasCaptionDestination && (
               <div>
                 <label className="block text-sm font-medium text-zinc-300 mb-2">Caption</label>
                 <textarea
@@ -459,15 +594,25 @@ export default function CreatePage() {
                   <input
                     type="file"
                     accept={hasYouTube ? "video/*" : "image/*,video/*"}
-                    onChange={(e) => handleFileChange(e.target.files?.[0] || null)}
+                    multiple={hasInstagram && !hasYouTube && !hasFacebook}
+                    onChange={(e) => handleFileChange(Array.from(e.target.files || []))}
                     className="w-full text-sm text-zinc-400"
                     disabled={uploading || submitting}
                   />
                   {(file || uploadedMediaUrl) && (
                     <div className="space-y-2">
                       <div className="flex items-center justify-between text-xs text-zinc-500">
-                        <span>{file?.name || "Uploaded asset"}</span>
+                        <span>{Math.max(additionalFiles.length + 1, uploadedMediaItems.length) > 1
+                          ? `${Math.max(additionalFiles.length + 1, uploadedMediaItems.length)} carousel items`
+                          : file?.name || "Uploaded asset"}</span>
                         {uploadedMediaUrl ? <span className="text-emerald-400">Ready</span> : null}
+                        <button type="button" disabled={uploading || submitting || savingDraft} onClick={() => {
+                          setFile(null);
+                          setAdditionalFiles([]);
+                          setUploadedMediaUrl(null);
+                          setUploadedMediaItems([]);
+                          setUploadProgress(0);
+                        }} className="hover:text-zinc-100">Remove media</button>
                       </div>
                       {!uploadedMediaUrl && (
                         <button
@@ -560,12 +705,21 @@ export default function CreatePage() {
             )}
 
             <div className="flex flex-wrap gap-3">
-              <button
+              {!draftId && <button
+                type="button"
                 className="flex-1 bg-emerald-500 text-zinc-950 rounded-lg px-6 py-3 hover:bg-emerald-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed font-semibold"
                 onClick={() => handleSubmit(postMode)}
-                disabled={submitting || uploading}
+                disabled={submitting || uploading || savingDraft}
               >
                 {submitting ? (postMode === "schedule" ? "Scheduling..." : "Publishing...") : postMode === "schedule" ? "Schedule" : "Post now"}
+              </button>}
+              <button
+                type="button"
+                className="rounded-lg border border-zinc-700 px-6 py-3 text-sm font-semibold text-zinc-100 hover:border-zinc-500 disabled:opacity-50"
+                onClick={handleSaveDraft}
+                disabled={!draftReady || submitting || uploading || savingDraft}
+              >
+                {savingDraft ? "Saving draft..." : "Save draft"}
               </button>
             </div>
           </div>
@@ -583,7 +737,7 @@ export default function CreatePage() {
                     dest.accountId === account.accountId
                 );
                 const label = `${account.name || "Account"} · ${
-                  account.platform === PLATFORMS.FACEBOOK ? "Facebook" : "YouTube"
+                  account.platform === PLATFORMS.FACEBOOK ? "Facebook" : account.platform === PLATFORMS.INSTAGRAM ? "Instagram" : "YouTube"
                 }`;
                 return (
                   <label
@@ -594,6 +748,7 @@ export default function CreatePage() {
                     <input
                       type="checkbox"
                       checked={isSelected}
+                      disabled={Boolean(draftId) || savingDraft}
                       onChange={() =>
                         toggleDestination({
                           platform: account.platform,
