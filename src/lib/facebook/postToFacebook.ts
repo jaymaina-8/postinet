@@ -3,6 +3,8 @@
  * Handles posting text and images to Facebook Pages
  */
 
+import { requirePublishing } from '../publishing-policy';
+
 export interface FacebookPostOptions {
   pageId: string;
   pageAccessToken: string;
@@ -151,6 +153,7 @@ export async function postToFacebook(
   options: FacebookPostOptions
 ): Promise<FacebookPostResponse> {
   const { pageId, pageAccessToken, message, imageUrl } = options;
+  requirePublishing();
 
   if (!pageId) {
     throw new Error('Facebook Page ID is required');

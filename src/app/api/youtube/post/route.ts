@@ -9,7 +9,11 @@ import { uploadYouTubeVideo } from "@/lib/youtube/upload";
  * POST: Publish a YouTube video
  * Accepts { postId } and publishes server-side
  */
+import { publishingUnavailable } from "@/lib/publishing-policy";
+
 export async function POST(req: NextRequest) {
+  const unavailable = publishingUnavailable();
+  if (unavailable) return unavailable;
   let postId: string | null = null;
   try {
     const supabase = await createSupabaseServerClient();

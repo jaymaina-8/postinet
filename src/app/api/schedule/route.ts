@@ -38,7 +38,11 @@ export async function GET(req: NextRequest) {
 }
 
 // POST: Schedule a new post
+import { publishingUnavailable } from "@/lib/publishing-policy";
+
 export async function POST(req: NextRequest) {
+  const unavailable = publishingUnavailable();
+  if (unavailable) return unavailable;
   try {
     const supabase = await createSupabaseServerClient();
     const {
@@ -139,11 +143,42 @@ export async function POST(req: NextRequest) {
         .select('platform_account_id, refresh_token')
         .eq('user_id', user.id)
         .eq('platform', PLATFORMS.YOUTUBE)
-        .single();
+        .eq('platform_account_id', platformAccountId || '')
+        .maybeSingle();
 
       if (accountError || !account?.refresh_token) {
         return NextResponse.json(
           { error: 'YouTube channel connection required to schedule posts' },
+          { status: 400 }
+        );
+      }
+
+      platformAccountId = account.platform_account_id;
+    } else if (platform === PLATFORMS.INSTAGRAM) {
+      const { data: account, error: accountError } = await supabaseAdmin
+        .from('platform_accounts')
+        .select('id, platform_account_id, connection_status')
+        .eq('user_id', user.id)
+        .eq('platform', PLATFORMS.INSTAGRAM)
+        .eq('platform_account_id', platformAccountId || '')
+        .maybeSingle();
+
+      if (accountError || !account || account.connection_status !== 'connected') {
+        return NextResponse.json(
+          { error: 'Connected Instagram account required to schedule posts' },
+          { status: 400 }
+        );
+      }
+
+      const { data: credential } = await supabaseAdmin
+        .from('platform_account_credentials')
+        .select('platform_account_id')
+        .eq('platform_account_id', account.id)
+        .eq('user_id', user.id)
+        .maybeSingle();
+      if (!credential) {
+        return NextResponse.json(
+          { error: 'Instagram account must be reconnected before scheduling' },
           { status: 400 }
         );
       }
@@ -166,13 +201,17 @@ export async function POST(req: NextRequest) {
         updated_at: nowIso,
       })
       .eq('id', postId)
+      .eq('user_id', user.id)
+      .eq('platform_account_id', platformAccountId || '')
+      .eq('published_once', false)
+      .in('status', ['draft', 'scheduled', 'cancelled', 'failed'])
       .select()
-      .single();
+      .maybeSingle();
 
-    if (scheduleError) {
+    if (scheduleError || !scheduledPost) {
       return NextResponse.json(
-        { error: scheduleError.message || 'Failed to schedule post' },
-        { status: 400 }
+        { error: 'Post is unavailable for scheduling' },
+        { status: 409 }
       );
     }
 

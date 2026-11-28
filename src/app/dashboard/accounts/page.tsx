@@ -1,5 +1,7 @@
 "use client";
 
+import { fetchFacebookAccounts } from "@/lib/facebook/account-metadata";
+
 import { Suspense, useEffect, useState, useCallback } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import supabase from "@/lib/supabaseClient";
@@ -10,9 +12,12 @@ interface ConnectedAccount {
   platform: Platform;
   platform_username: string | null;
   facebook_page_name: string | null;
-  facebook_page_access_token: string | null;
+  connected: boolean;
   created_at: string;
   expires_at: number | null;
+  profile_picture_url?: string | null;
+  connection_status?: string;
+  platform_account_id?: string;
 }
 
 // Wrapper component to handle Suspense for useSearchParams
@@ -31,6 +36,8 @@ function AccountsPageContent() {
   const youtubeConnected = searchParams.get("youtube");
   const facebookError = searchParams.get("facebook_error");
   const youtubeError = searchParams.get("youtube_error");
+  const instagramConnected = searchParams.get("instagram") === "connected";
+  const instagramError = searchParams.get("instagram_error");
   const onboarding = searchParams.get("onboarding") === "1";
   const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
   const [loading, setLoading] = useState(true);
@@ -62,18 +69,15 @@ function AccountsPageContent() {
       let accountsData: ConnectedAccount[] = [];
       let accountsError = null;
 
-      const [facebookResult, youtubeResult] = await Promise.all([
-        supabase
-          .from("connected_accounts")
-          .select("id, platform, platform_username, facebook_page_name, facebook_page_access_token, created_at, expires_at")
-          .eq("user_id", session.user.id)
-          .order("created_at", { ascending: false }),
+      const [facebookResult, youtubeResult, instagramResponse] = await Promise.all([
+        fetchFacebookAccounts(),
         supabase
           .from("platform_accounts")
           .select("id, platform, display_name, created_at, token_expires_at")
           .eq("user_id", session.user.id)
           .eq("platform", PLATFORMS.YOUTUBE)
           .order("created_at", { ascending: false }),
+        fetch("/api/instagram/accounts?validate=1"),
       ]);
 
       if (facebookResult.error && !facebookResult.error.message?.includes("does not exist")) {
@@ -86,7 +90,7 @@ function AccountsPageContent() {
 
       const facebookAccounts = (facebookResult.data || []).filter(acc => {
         if (acc.platform === PLATFORMS.FACEBOOK) {
-          return acc.facebook_page_access_token != null;
+          return acc.connected;
         }
         return true;
       }) as ConnectedAccount[];
@@ -96,12 +100,28 @@ function AccountsPageContent() {
         platform: PLATFORMS.YOUTUBE,
         platform_username: acc.display_name || null,
         facebook_page_name: null,
-        facebook_page_access_token: null,
+        connected: true,
         created_at: acc.created_at,
         expires_at: acc.token_expires_at ? new Date(acc.token_expires_at).getTime() : null,
       })) as ConnectedAccount[];
 
-      accountsData = [...facebookAccounts, ...youtubeAccounts];
+      const instagramBody = await instagramResponse.json().catch(() => ({ accounts: [] }));
+      const instagramAccounts = instagramResponse.ok
+        ? (instagramBody.accounts || []).map((acc: any) => ({
+            id: acc.id,
+            platform: PLATFORMS.INSTAGRAM,
+            platform_username: acc.username || acc.display_name || null,
+            facebook_page_name: null,
+            connected: acc.connection_status === "connected",
+            connection_status: acc.connection_status,
+            profile_picture_url: acc.profile_picture_url || null,
+            platform_account_id: acc.platform_account_id,
+            created_at: acc.connected_at || acc.created_at,
+            expires_at: acc.token_expires_at ? new Date(acc.token_expires_at).getTime() : null,
+          })) as ConnectedAccount[]
+        : [];
+
+      accountsData = [...facebookAccounts, ...youtubeAccounts, ...instagramAccounts];
 
       // Check if error exists AND has meaningful content
       if (accountsError && accountsError.message) {
@@ -142,6 +162,10 @@ function AccountsPageContent() {
         fetchAccounts();
         window.history.replaceState({}, '', window.location.pathname);
       }, 1000);
+    } else if (instagramConnected) {
+      setSuccess('Instagram account connected successfully!');
+      fetchAccounts();
+      window.history.replaceState({}, '', window.location.pathname);
     } else if (facebookError) {
       setError(`Facebook connection failed: ${decodeURIComponent(facebookError)}`);
       setTimeout(() => {
@@ -152,8 +176,11 @@ function AccountsPageContent() {
       setTimeout(() => {
         window.history.replaceState({}, '', window.location.pathname);
       }, 100);
+    } else if (instagramError) {
+      setError(`Instagram connection failed: ${decodeURIComponent(instagramError)}`);
+      window.history.replaceState({}, '', window.location.pathname);
     }
-  }, [facebookConnected, youtubeConnected, facebookError, youtubeError, router]);
+  }, [facebookConnected, youtubeConnected, instagramConnected, facebookError, youtubeError, instagramError, router]);
 
   useEffect(() => {
     // Fetch accounts data on initial load
@@ -180,9 +207,12 @@ function AccountsPageContent() {
     setError(null);
     setSuccess(null);
 
-    if (platform === PLATFORMS.FACEBOOK) {
+    if (platform === PLATFORMS.FACEBOOK || platform === PLATFORMS.INSTAGRAM) {
       try {
-        const response = await fetch("/api/facebook/auth-url", { method: "GET" });
+        const response = await fetch(
+          platform === PLATFORMS.FACEBOOK ? "/api/facebook/auth-url" : "/api/instagram/auth-url",
+          { method: "GET" },
+        );
         if (!response.ok) {
           const contentType = response.headers.get("content-type");
           if (contentType && contentType.includes("application/json")) {
@@ -227,7 +257,7 @@ function AccountsPageContent() {
     }
   }
 
-  async function handleDisconnect(platform: Platform) {
+  async function handleDisconnect(platform: Platform, accountId?: string) {
     try {
       setActionLoading(platform);
       setError(null);
@@ -239,9 +269,11 @@ function AccountsPageContent() {
         return;
       }
 
-      const endpoint = platform === PLATFORMS.FACEBOOK 
-        ? "/api/facebook/connection" 
-        : "/api/youtube/connection";
+      const endpoint = platform === PLATFORMS.FACEBOOK
+        ? "/api/facebook/connection"
+        : platform === PLATFORMS.INSTAGRAM
+          ? `/api/instagram/accounts?accountId=${encodeURIComponent(accountId || "")}`
+          : "/api/youtube/connection";
       
       const response = await fetch(endpoint, {
         method: "DELETE",
@@ -265,7 +297,7 @@ function AccountsPageContent() {
 
   function getAccountByPlatform(platform: Platform): ConnectedAccount | undefined {
     const account = accounts.find(acc => acc.platform === platform);
-    // For Facebook, ensure it has facebook_page_access_token
+    // For Facebook, ensure it has a verified connection
     if (platform === PLATFORMS.FACEBOOK && account) {
       // Type assertion needed since we filter in fetchAccounts, but double-check here
       return account;
@@ -361,26 +393,27 @@ function AccountsPageContent() {
       ) : (
         <div className="space-y-4">
           {platformsToShow.map((platform) => {
-            const account = getAccountByPlatform(platform);
+            const platformAccounts = accounts.filter((item) => item.platform === platform);
+            const account = platformAccounts.find((item) => item.connected) || getAccountByPlatform(platform);
             const expired = account ? isTokenExpired(account.expires_at) : false;
             const isInstagram = platform === PLATFORMS.INSTAGRAM;
             
             return (
               <div
                 key={platform}
-                className={`border border-zinc-800 bg-zinc-900/60 rounded-xl p-6 ${isInstagram ? 'opacity-60' : ''}`}
+                className="border border-zinc-800 bg-zinc-900/60 rounded-xl p-6"
               >
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                   <div className="flex items-start gap-4">
-                    {getPlatformIcon(platform)}
+                    {isInstagram && account?.profile_picture_url ? (
+                      <img src={account.profile_picture_url} alt="" className="h-12 w-12 rounded-xl object-cover" />
+                    ) : getPlatformIcon(platform)}
                     <div>
                       <h3 className="text-lg font-semibold text-white">
                         {PLATFORM_LABELS[platform]}
                       </h3>
                       
-                      {isInstagram ? (
-                        <p className="text-sm text-zinc-500 mt-1">Coming Soon</p>
-                      ) : account ? (
+                      {account ? (
                         <div className="mt-1 space-y-1">
                           <div className="flex items-center gap-2">
                             {expired ? (
@@ -407,6 +440,11 @@ function AccountsPageContent() {
                               Channel: <span className="font-medium text-zinc-100">{account.platform_username}</span>
                             </p>
                           )}
+                          {platform === PLATFORMS.INSTAGRAM && account.platform_username && (
+                            <p className="text-sm text-zinc-300">
+                              Account: <span className="font-medium text-zinc-100">@{account.platform_username}</span>
+                            </p>
+                          )}
                           
                           <p className="text-xs text-zinc-500">
                             Connected on {new Date(account.created_at).toLocaleDateString()}
@@ -421,11 +459,10 @@ function AccountsPageContent() {
                     </div>
                   </div>
                   
-                  {!isInstagram && (
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                       {account ? (
                         <>
-                          {expired && (
+                          {(expired || !account.connected) && (
                             <button
                               onClick={() => handleConnect(platform)}
                               disabled={actionLoading === platform}
@@ -435,7 +472,7 @@ function AccountsPageContent() {
                             </button>
                           )}
                           <button
-                            onClick={() => handleDisconnect(platform)}
+                            onClick={() => handleDisconnect(platform, account.id)}
                             disabled={actionLoading === platform}
                             className="w-full sm:w-auto px-4 py-2 border border-zinc-700 text-zinc-200 text-sm font-semibold rounded-lg hover:border-zinc-500 transition-colors disabled:opacity-50"
                           >
@@ -452,8 +489,34 @@ function AccountsPageContent() {
                         </button>
                       )}
                     </div>
-                  )}
                 </div>
+
+                {isInstagram && platformAccounts.length > 1 && (
+                  <div className="mt-4 border-t border-zinc-800 pt-4 space-y-2">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Authorized accounts</p>
+                    {platformAccounts.map((item) => (
+                      <div key={item.id} className="flex items-center justify-between rounded-lg bg-zinc-950 px-3 py-2">
+                        <div className="flex items-center gap-3">
+                          {item.profile_picture_url ? (
+                            <img src={item.profile_picture_url} alt="" className="h-8 w-8 rounded-lg object-cover" />
+                          ) : null}
+                          <div>
+                            <p className="text-sm text-zinc-200">@{item.platform_username || "instagram"}</p>
+                            <p className="text-xs text-zinc-500">{item.connected ? "Connected" : "Reconnect required"}</p>
+                          </div>
+                        </div>
+                        {item.connected ? (
+                          <button
+                            onClick={() => handleDisconnect(platform, item.id)}
+                            className="text-xs text-zinc-400 hover:text-white"
+                          >
+                            Disconnect
+                          </button>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                )}
                 
                 {expired && account && (
                   <div className="mt-4 bg-rose-500/10 border border-rose-500/30 rounded-lg p-3">
@@ -478,6 +541,9 @@ function AccountsPageContent() {
           </p>
           <p>
             <strong>YouTube:</strong> Connect your Google account that owns the YouTube channel you want to publish to.
+          </p>
+          <p>
+            <strong>Instagram:</strong> Connect a professional account through Meta Unified Login. Postinet stores its credential server-side only.
           </p>
           <p>
             <strong>Token Expired?</strong> Social media tokens expire periodically for security. 
