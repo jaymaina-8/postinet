@@ -56,8 +56,6 @@ export async function POST(request: Request) {
 
   try {
     const nowIso = new Date().toISOString();
-    const safetyUpperIso = new Date(Date.now() + 2 * 60 * 1000).toISOString();
-    const graceLowerIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
     const { data: scheduledPosts, error } = await supabaseAdmin
       .from('posts')
       .select(
@@ -80,8 +78,8 @@ export async function POST(request: Request) {
       .eq('status', 'scheduled')
       .eq('published_once', false)
       .in('platform', [PLATFORMS.FACEBOOK, PLATFORMS.YOUTUBE, PLATFORMS.INSTAGRAM])
-      .lte('scheduled_at', safetyUpperIso)
-      .gte('scheduled_at', graceLowerIso)
+      // A delayed or missed cron invocation must still pick up every due post.
+      .lte('scheduled_at', nowIso)
       .order('scheduled_at', { ascending: true });
 
     if (error) {
@@ -118,6 +116,7 @@ export async function POST(request: Request) {
         .eq('id', scheduledPost.id)
         .eq('status', 'scheduled')
         .eq('published_once', false)
+        .eq('scheduled_at', scheduledPost.scheduled_at)
         .select('id')
         .maybeSingle();
 
