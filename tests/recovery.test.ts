@@ -53,4 +53,3 @@ test("Google sign-in requires both public Supabase settings", () => {
 
 test.todo("OAuth state is session-bound, expiring and single-use");
 test.todo("workspace authorization rejects cross-workspace access");
-test.todo("concurrent scheduler retries do not duplicate accepted deliveries");

@@ -52,22 +52,14 @@ export function PageScopeProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      const [facebookResult, youtubeResult, instagramResponse] = await Promise.all([
+      const [facebookResult, youtubeResponse, instagramResponse] = await Promise.all([
         fetchFacebookAccounts(),
-        supabase
-          .from("platform_accounts")
-          .select("id, platform_account_id, display_name, platform")
-          .eq("user_id", session.user.id)
-          .eq("platform", PLATFORMS.YOUTUBE),
+        fetch("/api/youtube/connection", { cache: "no-store" }),
         fetch("/api/instagram/accounts"),
       ]);
 
       if (facebookResult.error && !facebookResult.error.message?.includes("does not exist")) {
         console.error("Failed to load Facebook Pages:", facebookResult.error.message || facebookResult.error);
-      }
-
-      if (youtubeResult.error && !youtubeResult.error.message?.includes("does not exist")) {
-        console.error("Failed to load YouTube channels:", youtubeResult.error.message || youtubeResult.error);
       }
 
       const facebookAccounts = (facebookResult.data || [])
@@ -79,12 +71,15 @@ export function PageScopeProvider({ children }: { children: React.ReactNode }) {
           recordId: account.id as string,
         }));
 
-      const youtubeAccounts = (youtubeResult.data || []).map((account) => ({
+      const youtubeBody = await youtubeResponse.json().catch(() => ({ accounts: [] }));
+      const youtubeAccounts = (youtubeResponse.ok ? youtubeBody.accounts || [] : [])
+        .filter((account: any) => account.connected)
+        .map((account: any) => ({
         platform: PLATFORMS.YOUTUBE,
         accountId: account.platform_account_id as string,
         name: account.display_name || "YouTube Channel",
         recordId: account.id as string,
-      }));
+        }));
 
       const instagramBody = await instagramResponse.json().catch(() => ({ accounts: [] }));
       const instagramAccounts = instagramResponse.ok
@@ -119,12 +114,6 @@ export function PageScopeProvider({ children }: { children: React.ReactNode }) {
       }
     }
   }, []);
-
-  useEffect(() => {
-    if (!loading && accounts.length === 1 && !selectedAccount) {
-      selectAccount(accounts[0]);
-    }
-  }, [loading, accounts, selectedAccount, selectAccount]);
 
   useEffect(() => {
     if (!selectedAccount) return;

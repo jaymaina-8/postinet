@@ -139,7 +139,7 @@ export default function ConnectFacebookCard() {
         return;
       }
       
-      const response = await fetch("/api/facebook/connection", {
+      const response = await fetch(`/api/facebook/connection?accountId=${encodeURIComponent(account.id)}`, {
         method: "DELETE",
       });
       

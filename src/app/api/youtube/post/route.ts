@@ -3,7 +3,7 @@ import supabaseAdmin from "@/lib/supabaseAdmin";
 import { PLATFORMS } from "@/lib/platforms";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { fetchYouTubeVideoStatus, refreshYouTubeAccessToken } from "@/lib/youtube/client";
-import { uploadYouTubeVideo } from "@/lib/youtube/upload";
+import { setYouTubeThumbnail, uploadYouTubeVideo } from "@/lib/youtube/upload";
 
 /**
  * POST: Publish a YouTube video
@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
     const { data: post, error: postError } = await supabaseAdmin
       .from("posts")
       .select(
-        "id, user_id, platform, platform_account_id, media_url, title, description, visibility, status, published_once, provider_post_id"
+        "id, user_id, platform, platform_account_id, media_url, media_items, title, description, visibility, status, published_once, provider_post_id"
       )
       .eq("id", postId)
       .eq("user_id", user.id)
@@ -104,6 +104,20 @@ export async function POST(req: NextRequest) {
       visibility: (post.visibility || "private") as "public" | "unlisted" | "private",
       mediaUrl: post.media_url,
     });
+    const acceptedAt = new Date().toISOString();
+    await supabaseAdmin.from("posts").update({
+      status: "publishing",
+      published_once: true,
+      provider_post_id: uploadResult.videoId,
+      platform_post_id: uploadResult.videoId,
+      youtube_video_id: uploadResult.videoId,
+      yt_upload_status: "uploaded",
+      updated_at: acceptedAt,
+    }).eq("id", post.id).eq("user_id", user.id).eq("status", "publishing");
+    const thumbnailUrl = Array.isArray(post.media_items)
+      ? post.media_items.find((item: any, index: number) => index > 0 && item?.type === "image")?.url
+      : null;
+    if (thumbnailUrl) await setYouTubeThumbnail({ accessToken, videoId: uploadResult.videoId, thumbnailUrl });
 
     const nowIso = new Date().toISOString();
     const videoStatus = await fetchYouTubeVideoStatus(accessToken, uploadResult.videoId);

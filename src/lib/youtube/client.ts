@@ -8,6 +8,7 @@ type YouTubeTokenRefreshResponse = {
 export type YouTubeChannelInfo = {
   id: string;
   title: string;
+  thumbnailUrl: string | null;
 };
 
 export type YouTubeVideoStatus = {
@@ -94,6 +95,7 @@ export async function fetchYouTubeChannel(accessToken: string): Promise<YouTubeC
   return {
     id: channel.id,
     title: channel?.snippet?.title || 'YouTube Channel',
+    thumbnailUrl: channel?.snippet?.thumbnails?.default?.url || channel?.snippet?.thumbnails?.medium?.url || null,
   };
 }
 

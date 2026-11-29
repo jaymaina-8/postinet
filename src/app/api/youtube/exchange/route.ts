@@ -4,6 +4,7 @@ import { PLATFORMS } from '@/lib/platforms';
 import { validateYouTubeEnv } from '@/lib/youtube/oauth';
 import { fetchYouTubeChannel } from '@/lib/youtube/client';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { isValidOAuthState } from '@/lib/oauth/flow';
 
 /**
  * GET: Handle YouTube OAuth callback
@@ -17,8 +18,21 @@ export async function GET(req: NextRequest) {
     // Get authorization code from query params
     const { searchParams } = new URL(req.url);
     const code = searchParams.get('code');
+    const state = searchParams.get('state');
     const error = searchParams.get('error');
     const errorDescription = searchParams.get('error_description');
+    if (!isValidOAuthState(state, req.cookies.get('postinet_yt_oauth_state')?.value)) {
+      const dashboardUrl = new URL('/dashboard/accounts', appUrl);
+      dashboardUrl.searchParams.set('youtube_error', 'Invalid or expired YouTube authorization. Please try again.');
+      return NextResponse.redirect(dashboardUrl);
+    }
+    const codeVerifier = req.cookies.get('postinet_yt_pkce')?.value;
+    if (!codeVerifier) {
+      const dashboardUrl = new URL('/dashboard/accounts', appUrl);
+      dashboardUrl.searchParams.set('youtube_error', 'YouTube authorization expired. Please try again.');
+      return NextResponse.redirect(dashboardUrl);
+    }
+
     // Handle OAuth errors from Google
     if (error) {
       console.error('YouTube OAuth error:', { error, errorDescription });
@@ -68,6 +82,7 @@ export async function GET(req: NextRequest) {
       client_secret: clientSecret,
       redirect_uri: redirectUri,
       grant_type: 'authorization_code',
+      code_verifier: codeVerifier,
     });
 
     const tokenResponse = await fetch(tokenUrl, {
@@ -81,17 +96,14 @@ export async function GET(req: NextRequest) {
 
     const tokenData = await tokenResponse.json().catch(() => ({}));
     if (!tokenResponse.ok) {
-      console.error('[YouTube OAuth] token exchange failed', {
-        status: tokenResponse.status,
-        body: tokenData,
-      });
+      console.error('[YouTube OAuth] token exchange failed', { status: tokenResponse.status });
       const dashboardUrl = new URL('/dashboard/accounts', appUrl);
       dashboardUrl.searchParams.set('youtube_error', 'unauthorized');
       return NextResponse.redirect(dashboardUrl);
     }
 
     if (!tokenData?.access_token) {
-      console.error('[YouTube OAuth] token response missing access_token', tokenData);
+      console.error('[YouTube OAuth] token response missing access_token');
       const dashboardUrl = new URL('/dashboard/accounts', appUrl);
       dashboardUrl.searchParams.set('youtube_error', 'unauthorized');
       return NextResponse.redirect(dashboardUrl);
@@ -144,6 +156,9 @@ export async function GET(req: NextRequest) {
       refresh_token: refreshToken,
       access_token: tokenResponseData.access_token,
       token_expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
+      profile_picture_url: channelInfo.thumbnailUrl,
+      connection_status: 'connected',
+      last_validated_at: new Date().toISOString(),
     };
 
     if (existingAccount) {
@@ -166,7 +181,10 @@ export async function GET(req: NextRequest) {
     // Redirect to accounts page with success parameter
     const dashboardUrl = new URL('/dashboard/accounts', appUrl);
     dashboardUrl.searchParams.set('youtube', 'connected');
-    return NextResponse.redirect(dashboardUrl);
+    const response = NextResponse.redirect(dashboardUrl);
+    response.cookies.set('postinet_yt_oauth_state', '', { path: '/api/youtube', maxAge: 0 });
+    response.cookies.set('postinet_yt_pkce', '', { path: '/api/youtube', maxAge: 0 });
+    return response;
   } catch (error: any) {
     console.error('YouTube OAuth exchange error:', error);
     const dashboardUrl = new URL('/dashboard/accounts', process.env.NEXT_PUBLIC_APP_URL?.trim()?.replace(/\/$/, '') || req.nextUrl.origin);

@@ -3,7 +3,7 @@
  * Handles posting text and images to Facebook Pages
  */
 
-import { requirePublishing } from '../publishing-policy';
+import { requirePublishing } from '../publishing-policy.ts';
 
 export interface FacebookPostOptions {
   pageId: string;
@@ -26,6 +26,16 @@ export interface FacebookErrorResponse {
   };
 }
 
+export class FacebookProviderError extends Error {
+  readonly ambiguous: boolean;
+
+  constructor(message: string, ambiguous: boolean) {
+    super(message);
+    this.name = 'FacebookProviderError';
+    this.ambiguous = ambiguous;
+  }
+}
+
 const FACEBOOK_GRAPH_API_VERSION = process.env.FACEBOOK_GRAPH_API_VERSION || 'v19.0';
 const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v']);
 
@@ -37,6 +47,27 @@ function isVideoUrl(mediaUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+async function postForm(url: string, params: URLSearchParams): Promise<FacebookPostResponse> {
+  let response: Response;
+  try {
+    response = await fetch(`${url}?${params.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    });
+  } catch (error) {
+    throw new FacebookProviderError(error instanceof Error ? error.message : 'Facebook request failed', true);
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.error) {
+    const provider = data as FacebookErrorResponse;
+    throw new FacebookProviderError(
+      `Facebook API error: ${provider.error?.message || response.statusText} (Code: ${provider.error?.code || response.status})`,
+      response.status >= 500,
+    );
+  }
+  return data as FacebookPostResponse;
 }
 
 /**
@@ -54,23 +85,7 @@ async function postTextToFacebook(
     access_token: pageAccessToken,
   });
 
-  const response = await fetch(`${url}?${params.toString()}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-  });
-
-  const data = await response.json();
-
-  if (!response.ok || data.error) {
-    const error = data as FacebookErrorResponse;
-    throw new Error(
-      `Facebook API error: ${error.error?.message || response.statusText} (Code: ${error.error?.code || response.status})`
-    );
-  }
-
-  return data as FacebookPostResponse;
+  return postForm(url, params);
 }
 
 /**
@@ -90,23 +105,7 @@ async function postImageToFacebook(
     access_token: pageAccessToken,
   });
 
-  const response = await fetch(`${url}?${params.toString()}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-  });
-
-  const data = await response.json();
-
-  if (!response.ok || data.error) {
-    const error = data as FacebookErrorResponse;
-    throw new Error(
-      `Facebook API error: ${error.error?.message || response.statusText} (Code: ${error.error?.code || response.status})`
-    );
-  }
-
-  return data as FacebookPostResponse;
+  return postForm(url, params);
 }
 
 /**
@@ -126,23 +125,7 @@ async function postVideoToFacebook(
     access_token: pageAccessToken,
   });
 
-  const response = await fetch(`${url}?${params.toString()}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-  });
-
-  const data = await response.json();
-
-  if (!response.ok || data.error) {
-    const error = data as FacebookErrorResponse;
-    throw new Error(
-      `Facebook API error: ${error.error?.message || response.statusText} (Code: ${error.error?.code || response.status})`
-    );
-  }
-
-  return data as FacebookPostResponse;
+  return postForm(url, params);
 }
 
 /**
