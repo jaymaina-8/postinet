@@ -47,17 +47,17 @@ export async function PUT(request: NextRequest) {
   if (accountError) return reply("Could not verify the destination.", 500);
   if (!account) return reply("Destination is unavailable.", 404);
 
-  if (!Array.isArray(body.media) || body.media.length > (platform === "instagram" ? 10 : 1)) {
+  if (!Array.isArray(body.media) || body.media.length > (platform === "instagram" ? 10 : platform === "youtube" ? 2 : 1)) {
     return reply("Invalid media selection.", 400);
   }
-  const media: Array<{ url: string; type: "image" | "video" }> = [];
+  const media: Array<{ url: string; type: "image" | "video"; role?: "thumbnail" }> = [];
   for (const item of body.media) {
     if (!item || typeof item.url !== "string" || item.url.length > 4096 ||
         (item.type !== "image" && item.type !== "video")) return reply("Invalid draft media.", 400);
     try {
       const url = new URL(item.url);
       if (url.protocol !== "https:" || url.username || url.password) throw new Error();
-      media.push({ url: url.href, type: item.type });
+      media.push({ url: url.href, type: item.type, ...(platform === "youtube" && item.type === "image" ? { role: "thumbnail" as const } : {}) });
     } catch {
       return reply("Draft media must use HTTPS.", 400);
     }
@@ -67,14 +67,16 @@ export async function PUT(request: NextRequest) {
     return reply("Invalid draft text.", 400);
   }
   const youtube = platform === "youtube";
+  if (youtube && new Set(media.map((item) => item.type)).size !== media.length) return reply("Choose one video and one thumbnail.", 400);
+  const primary = youtube ? media.find((item) => item.type === "video") : media[0];
   const content = {
     content: youtube ? null : body.caption,
     title: youtube ? body.title : null,
     description: youtube ? body.description : null,
     visibility: youtube && ["private", "public", "unlisted"].includes(body.visibility) ? body.visibility : youtube ? "private" : null,
     yt_upload_type: youtube ? (body.uploadType === "shorts" ? "shorts" : "video") : null,
-    media_url: media[0]?.url ?? null,
-    media_type: media[0]?.type ?? null,
+    media_url: primary?.url ?? null,
+    media_type: primary?.type ?? null,
     media_items: platform === "instagram" || platform === "youtube" ? media : null,
   };
 

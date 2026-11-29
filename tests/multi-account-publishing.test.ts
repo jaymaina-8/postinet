@@ -9,7 +9,8 @@ import {
   openPendingFacebookAuthorization,
   sealPendingFacebookAuthorization,
 } from "../src/lib/oauth/flow.ts";
-import { setYouTubeThumbnail } from "../src/lib/youtube/upload.ts";
+import { setYouTubeThumbnail, uploadYouTubeVideo, YouTubeUploadUncertain } from "../src/lib/youtube/upload.ts";
+import sharp from "sharp";
 import { FacebookProviderError, postToFacebook } from "../src/lib/facebook/postToFacebook.ts";
 
 test("Facebook Page discovery follows pagination without auto-selecting a Page", async () => {
@@ -65,21 +66,59 @@ test("YouTube custom thumbnail upload uses mocked provider requests", async () =
   (process.env as Record<string, string>).NODE_ENV = "production";
   process.env.VERCEL_ENV = "production";
   const calls: string[] = [];
+  const previousUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "https://media.example";
+  const image = await sharp({ create: { width: 8, height: 8, channels: 3, background: "#401066" } }).png().toBuffer();
+  const input = { accessToken: "server-token", videoId: "video-1", userId: "owner",
+    thumbnailUrl: "https://media.example/storage/v1/object/public/content/owner/thumbnail.png" };
   try {
-    globalThis.fetch = async (input) => {
-      calls.push(String(input));
-      if (calls.length === 1) return new Response(new Uint8Array([1, 2, 3]), { headers: { "Content-Type": "image/jpeg" } });
+    globalThis.fetch = async (request, init) => {
+      calls.push(String(request));
+      if (calls.length === 1) return new Response(new Uint8Array(image), { headers: { "Content-Type": "image/png" } });
+      assert.deepEqual(Buffer.from(init.body as Uint8Array), image);
       return Response.json({ items: [{ default: { url: "ok" } }] });
     };
-    await setYouTubeThumbnail({ accessToken: "server-token", videoId: "video-1", thumbnailUrl: "https://media.example/thumbnail.jpg" });
+    await setYouTubeThumbnail(input);
     assert.equal(calls.length, 2);
     assert.match(calls[1], /thumbnails\/set\?videoId=video-1/);
+    await assert.rejects(setYouTubeThumbnail({ ...input, userId: "other-owner" }), /your Postinet storage/);
+    assert.equal(calls.length, 2);
   } finally {
+    if (previousUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = previousUrl;
     globalThis.fetch = originalFetch;
     for (const [key, value] of Object.entries({ PUBLISHING_ENABLED: previous.publishing, NODE_ENV: previous.node, VERCEL_ENV: previous.vercel })) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
   }
+});
+
+test("YouTube accepts one upload attempt and quarantines uncertain PUT outcomes", async (t) => {
+  const env = process.env as Record<string, string>;
+  const flags = { PUBLISHING_ENABLED: "true", NODE_ENV: "production", VERCEL_ENV: "production" };
+  for (const [key, value] of Object.entries(flags)) {
+    const original = env[key];
+    env[key] = value;
+    t.after(() => { if (original === undefined) delete env[key]; else env[key] = original; });
+  }
+  let puts = 0;
+  let fail = false;
+  t.mock.method(globalThis, "fetch", async (value, init) => {
+    const url = String(value);
+    if (init?.method === "PUT") {
+      puts++;
+      if (fail) throw new TypeError("connection reset");
+      return Response.json({ id: "accepted-video" });
+    }
+    if (init?.method === "POST") return new Response(null, { headers: { location: "https://www.googleapis.com/resumable" } });
+    assert.equal(url, "https://storage.example/video.mp4");
+    return new Response(new Uint8Array([0, 1]), { headers: { "Content-Type": "video/mp4" } });
+  });
+  const input = { accessToken: "mock", title: "Example", visibility: "private" as const, mediaUrl: "https://storage.example/video.mp4" };
+  assert.deepEqual(await uploadYouTubeVideo(input), { videoId: "accepted-video" });
+  fail = true;
+  await assert.rejects(uploadYouTubeVideo(input), YouTubeUploadUncertain);
+  assert.equal(puts, 2);
 });
 
 test("Facebook publishing uses the explicitly selected Page with a mocked provider", async () => {

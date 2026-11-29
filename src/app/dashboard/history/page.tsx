@@ -10,6 +10,7 @@ import { useSearchParams } from 'next/navigation';
 import supabase from '@/lib/supabaseClient';
 import { formatError } from '@/lib/utils';
 import { PageGate, usePageScope } from '@/components/PageScope';
+import { PostPreview, YouTubePostActions } from "@/components/dashboard/PostMedia";
 import { PLATFORMS } from '@/lib/platforms';
 
 interface Post {
@@ -40,7 +41,7 @@ type FilterValue = 'all' | 'draft' | 'scheduled' | 'published' | 'failed';
 
 function HistoryPageContent() {
   const searchParams = useSearchParams();
-  const { selectedAccount } = usePageScope();
+  const { selectedAccount, accounts } = usePageScope();
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<FilterValue>(() => {
@@ -275,17 +276,7 @@ function HistoryPageContent() {
             >
               <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-start gap-4">
-                  <div className="h-16 w-20 shrink-0 rounded-lg bg-zinc-800 overflow-hidden flex items-center justify-center text-xs text-zinc-500">
-                    {post.media_url ? (
-                      <img
-                        src={post.media_url}
-                        alt="Post media"
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      "Text"
-                    )}
-                  </div>
+                  <PostPreview post={post} />
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
                       {getPlatformBadge(post.platform)}
@@ -304,14 +295,8 @@ function HistoryPageContent() {
                         <Link href={`/dashboard/create?draft=${encodeURIComponent(post.id)}`}
                           className="text-sm text-emerald-300 hover:underline">Edit draft</Link>
                     )}
-                    {post.platform === "youtube" &&
-                      post.yt_processing_status &&
-                      ["processing", "uploaded"].includes(post.yt_processing_status) && (
-                        <p className="text-sm text-blue-300">Processing on YouTube…</p>
-                      )}
-                    {post.platform === "youtube" && post.yt_failure_reason && (
-                      <p className="text-sm text-rose-300">{post.yt_failure_reason}</p>
-                    )}
+                    <YouTubePostActions post={post} refresh={fetchPosts} channel={accounts.find((account) =>
+                      account.platform === "youtube" && account.accountId === post.platform_account_id)?.name} />
                     {post.status === "failed" && (
                       <p className="text-sm text-rose-300">
                         {post.error_message || "Failed to publish. Please review your connection and try again."}
@@ -319,33 +304,8 @@ function HistoryPageContent() {
                     )}
                   </div>
                 </div>
-                {(post.provider_post_id || post.platform_post_id) && (
-                  <div className="text-xs text-zinc-500">
-                    {post.platform === PLATFORMS.YOUTUBE && post.provider_post_id ? (
-                      <div className="flex flex-col gap-1">
-                        <a
-                          href={`https://www.youtube.com/watch?v=${post.provider_post_id}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-emerald-300 hover:underline"
-                        >
-                          View on YouTube
-                        </a>
-                        {post.youtube_video_id && (
-                          <a
-                            href={`https://studio.youtube.com/video/${post.youtube_video_id}/edit`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-emerald-300 hover:underline"
-                          >
-                            Open in YouTube Studio
-                          </a>
-                        )}
-                      </div>
-                    ) : (
-                      <>Post ID: {post.provider_post_id || post.platform_post_id}</>
-                    )}
-                  </div>
+                {post.platform !== "youtube" && (post.provider_post_id || post.platform_post_id) && (
+                  <div className="text-xs text-zinc-500">Post ID: {post.provider_post_id || post.platform_post_id}</div>
                 )}
               </div>
             </div>

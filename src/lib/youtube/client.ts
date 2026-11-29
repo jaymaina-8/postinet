@@ -12,6 +12,9 @@ export type YouTubeChannelInfo = {
 };
 
 export type YouTubeVideoStatus = {
+  channelId: string | null;
+  channelTitle: string | null;
+  thumbnailUrl: string | null;
   uploadStatus: string | null;
   processingStatus: string | null;
   processingFailureReason: string | null;
@@ -46,6 +49,7 @@ export async function refreshYouTubeAccessToken(refreshToken: string) {
 
   const response = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
+    signal: AbortSignal.timeout(8000),
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
       'Accept': 'application/json',
@@ -109,6 +113,7 @@ export async function fetchYouTubeVideoStatus(
     )}`,
     {
       method: 'GET',
+      signal: AbortSignal.timeout(8000),
       headers: {
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/json',
@@ -119,7 +124,8 @@ export async function fetchYouTubeVideoStatus(
   const data = await response.json();
 
   if (!response.ok) {
-    throw new Error(data?.error?.message || 'Failed to fetch YouTube video status');
+    const error = new Error(data?.error?.message || 'Failed to fetch YouTube video status');
+    throw Object.assign(error, { status: response.status });
   }
 
   const video = data?.items?.[0];
@@ -128,9 +134,12 @@ export async function fetchYouTubeVideoStatus(
   }
 
   return {
+    channelId: video.snippet?.channelId ?? null,
+    channelTitle: video.snippet?.channelTitle ?? null,
+    thumbnailUrl: video.snippet?.thumbnails?.high?.url ?? video.snippet?.thumbnails?.medium?.url ?? video.snippet?.thumbnails?.default?.url ?? null,
     uploadStatus: video?.status?.uploadStatus || null,
     processingStatus: video?.processingDetails?.processingStatus || null,
-    processingFailureReason: video?.processingDetails?.processingFailureReason || null,
+    processingFailureReason: video?.processingDetails?.processingFailureReason || video?.status?.failureReason || null,
     rejectionReason: video?.status?.rejectionReason || null,
     title: video?.snippet?.title || null,
     privacyStatus: video?.status?.privacyStatus || null,
