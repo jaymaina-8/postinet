@@ -5,6 +5,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import supabase from "@/lib/supabaseClient";
 import { PLATFORMS } from "@/lib/platforms";
 import { PageGate, usePageScope } from "@/components/PageScope";
+import { YouTubeThumbnail } from "@/components/dashboard/YouTubeThumbnail";
+import { selectedThumbnail } from "@/lib/youtube/post-state";
 
 const imageTypes = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 const videoTypes = ["video/mp4", "video/webm", "video/quicktime"];
@@ -42,7 +44,8 @@ function Composer({ draftId }: { draftId: string | null }) {
   const [caption, setCaption] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [additionalFiles, setAdditionalFiles] = useState<File[]>([]);
-  const [thumbnailFile, setThumbnailFile] = useState<File | null>(null);
+  const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
+  const [thumbnailUploading, setThumbnailUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [uploadedMediaUrl, setUploadedMediaUrl] = useState<string | null>(null);
@@ -80,7 +83,8 @@ function Composer({ draftId }: { draftId: string | null }) {
         setVisibility(draft.visibility ?? "private");
         setUploadType(draft.yt_upload_type ?? "video");
         setUploadedMediaUrl(draft.media_url);
-        setUploadedMediaItems(draft.media_items?.length ? draft.media_items : draft.media_url
+        setThumbnailUrl(selectedThumbnail(draft.media_items) || null);
+        setUploadedMediaItems(draft.media_items?.length ? draft.media_items.filter((item: any) => draft.platform !== "youtube" || item.type === "video") : draft.media_url
           ? [{ url: draft.media_url, type: draft.media_type === "video" ? "video" : "image" }]
           : []);
         setDraftReady(true);
@@ -147,7 +151,7 @@ function Composer({ draftId }: { draftId: string | null }) {
       throw new Error("Please log in to upload media.");
     }
 
-    const filesToUpload = [file, ...additionalFiles, ...(hasYouTube && thumbnailFile ? [thumbnailFile] : [])];
+    const filesToUpload = [file, ...additionalFiles];
     const uploaded: Array<{ url: string; type: "image" | "video" }> = [];
     for (let index = 0; index < filesToUpload.length; index += 1) {
       const selectedFile = filesToUpload[index];
@@ -244,7 +248,7 @@ function Composer({ draftId }: { draftId: string | null }) {
       scheduled_at: null,
       published_at: null,
       published_once: false,
-      media_items: destination.platform === PLATFORMS.INSTAGRAM || isYouTubeDestination ? mediaItems : null,
+      media_items: isYouTubeDestination ? youtubeMedia(mediaItems) : destination.platform === PLATFORMS.INSTAGRAM ? mediaItems : null,
     };
 
     const { data, error: insertError } = await supabase
@@ -272,8 +276,13 @@ function Composer({ draftId }: { draftId: string | null }) {
     return scheduledAtDate.toISOString();
   };
 
+  function youtubeMedia(media: Array<{ url: string; type: "image" | "video" }>) {
+    return [...media.filter((item) => item.type === "video").slice(0, 1),
+      ...(thumbnailUrl ? [{ url: thumbnailUrl, type: "image", role: "thumbnail" }] : [])];
+  }
+
   const handleSaveDraft = async () => {
-    if (saving.current || submitting || uploading || !draftReady) return;
+    if (saving.current || submitting || uploading || thumbnailUploading || !draftReady) return;
     if (!selectedDestinations.length) {
       setError("Select a destination before saving a draft.");
       return;
@@ -298,7 +307,8 @@ function Composer({ draftId }: { draftId: string | null }) {
           body: JSON.stringify({
             id: draft.id, editing: draft.saved, platform: destination.platform,
             accountId: destination.accountId, caption, title, description, visibility, uploadType,
-            media: destination.platform === PLATFORMS.INSTAGRAM ? media : media.slice(0, 1),
+            media: destination.platform === PLATFORMS.INSTAGRAM ? media :
+              destination.platform === PLATFORMS.YOUTUBE ? youtubeMedia(media) : media.slice(0, 1),
           }),
         });
         const body = await response.json();
@@ -318,7 +328,7 @@ function Composer({ draftId }: { draftId: string | null }) {
   };
 
   const handleSubmit = async (mode: PostMode) => {
-    if (draftId || saving.current) return;
+    if (draftId || saving.current || thumbnailUploading) return;
     if (selectedDestinations.length === 0) {
       setError("Select at least one destination before publishing.");
       return;
@@ -530,27 +540,8 @@ function Composer({ draftId }: { draftId: string | null }) {
                     <option value="private">Private</option>
                   </select>
                 </div>
-                <div>
-                  <label className="block text-sm font-medium text-zinc-300 mb-2">Custom thumbnail (optional)</label>
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png"
-                    onChange={(event) => {
-                      const next = event.target.files?.[0] || null;
-                      if (next && next.size > 2 * 1024 * 1024) {
-                        setError("YouTube thumbnails must be 2 MB or smaller.");
-                        event.target.value = "";
-                        return;
-                      }
-                      setThumbnailFile(next);
-                      setUploadedMediaUrl(null);
-                      setUploadedMediaItems([]);
-                    }}
-                    className="w-full text-sm text-zinc-400"
-                    disabled={uploading || submitting}
-                  />
-                  <p className="mt-1 text-xs text-zinc-500">JPG or PNG, up to 2 MB. The channel must allow custom thumbnails.</p>
-                </div>
+                <YouTubeThumbnail url={thumbnailUrl} shorts={uploadType === "shorts"} onChange={setThumbnailUrl}
+                  disabled={submitting || savingDraft} onUploading={setThumbnailUploading} />
               </>
             )}
             {hasCaptionDestination && (
@@ -689,7 +680,7 @@ function Composer({ draftId }: { draftId: string | null }) {
                 type="button"
                 className="flex-1 bg-emerald-500 text-zinc-950 rounded-lg px-6 py-3 hover:bg-emerald-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed font-semibold"
                 onClick={() => handleSubmit(postMode)}
-                disabled={submitting || uploading || savingDraft}
+                disabled={submitting || uploading || thumbnailUploading || savingDraft}
               >
                 {submitting ? (postMode === "schedule" ? "Scheduling..." : "Publishing...") : postMode === "schedule" ? "Schedule" : "Post now"}
               </button>}
@@ -697,7 +688,7 @@ function Composer({ draftId }: { draftId: string | null }) {
                 type="button"
                 className="rounded-lg border border-zinc-700 px-6 py-3 text-sm font-semibold text-zinc-100 hover:border-zinc-500 disabled:opacity-50"
                 onClick={handleSaveDraft}
-                disabled={!draftReady || submitting || uploading || savingDraft}
+                disabled={!draftReady || submitting || uploading || thumbnailUploading || savingDraft}
               >
                 {savingDraft ? "Saving draft..." : "Save draft"}
               </button>

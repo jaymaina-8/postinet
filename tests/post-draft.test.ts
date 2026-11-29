@@ -74,10 +74,15 @@ test("draft API saves and edits owned destinations without queueing or duplicati
     assert.equal((await save(instagram)).status, 201);
     assert.equal((await save(instagram)).status, 200);
     assert.equal((await save({ ...base, id: id.slice(0, -1) + "2", platform: "facebook", accountId: "page" })).status, 201);
-    assert.equal((await save({ ...base, id: id.slice(0, -1) + "3", platform: "youtube", accountId: "channel" })).status, 201);
+    const youtube = { ...base, id: id.slice(0, -1) + "3", platform: "youtube", accountId: "channel", media: [...carousel].reverse() };
+    assert.equal((await save(youtube)).status, 201);
     assert.equal(posts.length, 3);
     assert.deepEqual(posts[0].media_items, carousel);
     assert.equal(posts[2].description, base.description);
+    assert.deepEqual((await (await read(youtube.id)).json()).draft.media_items, [
+      carousel[1], { ...carousel[0], role: "thumbnail" },
+    ]);
+    assert.equal(posts[2].media_url, carousel[1].url);
     assert.ok(posts.every((row) => row.status === "draft" && row.scheduled_at === null && row.published_once === false));
     assert.equal((await save({ ...instagram, editing: true, caption: "Edited" })).status, 200);
     assert.equal((await (await read(id)).json()).draft.content, "Edited");

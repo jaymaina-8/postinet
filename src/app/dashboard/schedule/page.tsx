@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import supabase from "@/lib/supabaseClient";
 import { PageGate, usePageScope } from "@/components/PageScope";
+import { PostPreview, YouTubePostActions } from "@/components/dashboard/PostMedia";
 
 interface ScheduledPost {
   id: string;
@@ -64,7 +65,7 @@ function getPlatformBadge(platform: string) {
 }
 
 export default function SchedulePage() {
-  const { selectedAccount } = usePageScope();
+  const { selectedAccount, accounts } = usePageScope();
   const [scheduledPosts, setScheduledPosts] = useState<ScheduledPost[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -185,17 +186,7 @@ export default function SchedulePage() {
               >
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-start gap-4">
-                    <div className="h-16 w-20 shrink-0 rounded-lg bg-zinc-800 overflow-hidden flex items-center justify-center text-xs text-zinc-500">
-                      {scheduledPost.media_url ? (
-                        <img
-                          src={scheduledPost.media_url}
-                          alt="Post media"
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        "Text"
-                      )}
-                    </div>
+                    <PostPreview post={scheduledPost} />
                     <div className="space-y-2">
                       <div className="flex flex-wrap items-center gap-2">
                         {getPlatformBadge(scheduledPost.platform)}
@@ -205,31 +196,15 @@ export default function SchedulePage() {
                       <p className="text-zinc-100">
                         {scheduledPost.title || scheduledPost.content || "Untitled post"}
                       </p>
-                      {scheduledPost.platform === "youtube" &&
-                        scheduledPost.yt_processing_status &&
-                        ["processing", "uploaded"].includes(scheduledPost.yt_processing_status) && (
-                          <p className="text-sm text-blue-300">Processing on YouTube…</p>
-                        )}
-                      {scheduledPost.platform === "youtube" && scheduledPost.yt_failure_reason && (
-                        <p className="text-sm text-rose-300">{scheduledPost.yt_failure_reason}</p>
-                      )}
-                      {scheduledPost.status === "failed" && (
+                      <YouTubePostActions post={scheduledPost} refresh={fetchScheduledPosts} channel={accounts.find((account) =>
+                      account.platform === "youtube" && account.accountId === scheduledPost.platform_account_id)?.name} />
+                    {scheduledPost.status === "failed" && (
                         <p className="text-sm text-rose-300">
                           {scheduledPost.error_message || "Failed to publish. Please review your connection and try again."}
                         </p>
                       )}
                     </div>
                   </div>
-                  {scheduledPost.youtube_video_id && (
-                    <a
-                      href={`https://studio.youtube.com/video/${scheduledPost.youtube_video_id}/edit`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-xs text-emerald-300 hover:underline"
-                    >
-                      Open in YouTube Studio
-                    </a>
-                  )}
                   {scheduledPost.status === "scheduled" && (
                     <button
                       onClick={() => handleCancelSchedule(scheduledPost.id)}

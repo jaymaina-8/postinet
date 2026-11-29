@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import test from "node:test";
+import { previewImage, youtubeOutcome } from "../src/lib/youtube/post-state.ts";
+
+test("YouTube outcome and feed previews handle missing and terminal provider data", () => {
+  for (const [processing, upload, status] of [
+    [null, "uploaded", "publishing"], [null, null, "publishing"], ["processing", "uploaded", "publishing"],
+    [null, "processed", "published"], ["succeeded", "uploaded", "published"],
+    ["failed", "uploaded", "failed"], ["succeeded", "rejected", "failed"],
+  ]) assert.equal(youtubeOutcome(processing, upload), status);
+  assert.equal(previewImage({ platform: "youtube", media_url: "video.mp4" }), undefined);
+  assert.equal(previewImage({ platform: "instagram", media_url: "video.mp4?token=x" }), undefined);
+  assert.equal(previewImage({ platform: "facebook", media_url: "image.jpg" }), "image.jpg");
+  assert.equal(previewImage({ platform: "youtube", provider_receipt: { youtube: { thumbnailUrl: "provider.jpg" } } }), "provider.jpg");
+});
+
+test("accepted uploads reconcile even with an empty scheduling queue", () => {
+  const cron = readFileSync(new URL("../src/app/api/cron/publish-scheduled/route.ts", import.meta.url), "utf8");
+  assert.ok(cron.indexOf("await reconcileYouTube(post)") < cron.indexOf("if (!scheduledPosts"));
+  assert.match(cron, /youtube_video_id\.not\.is\.null/);
+  const publish = readFileSync(new URL("../src/app/api/youtube/post/route.ts", import.meta.url), "utf8");
+  assert.ok(publish.indexOf("youtubeVideoId(post)") < publish.indexOf("await uploadYouTubeVideo"));
+  assert.match(publish, /youtube_video_id: uploadResult.videoId/);
+});
+
+test("reconciliation claims once, refreshes destination token, waits for Shorts processing and retries thumbnail only", async () => {
+  const post: any = {
+    id: "post", user_id: "owner", platform: "youtube", platform_account_id: "channel", status: "publishing",
+    updated_at: "old", youtube_video_id: "accepted", yt_upload_type: "shorts", provider_receipt: { olderReceipt: "preserved" },
+    media_items: [{ type: "image", role: "thumbnail", url: "selected.png" }],
+  };
+  const account = { id: "account", user_id: "owner", platform: "youtube", platform_account_id: "channel", refresh_token: "owner-refresh" };
+  let processing: string | null = null;
+  let channelId = "channel";
+  let temporary = false;
+  let failThumbnail = true;
+  let thumbnailCalls = 0;
+  let refreshCalls = 0;
+  const mock = {
+    from(table: string) {
+      const row = table === "posts" ? post : account;
+      const filters: Array<() => boolean> = [];
+      let changes: unknown;
+      const query = {
+        select: () => query,
+        update(value: unknown) { changes = value; return query; },
+        eq(key: string, value: unknown) {
+          filters.push(() => (key === "provider_receipt->youtube->>lease" ? row.provider_receipt?.youtube?.lease : row[key]) === value);
+          return query;
+        },
+        is(key: string) { filters.push(() => row[key] == null); return query; },
+        async maybeSingle() {
+          if (!filters.every((filter) => filter())) return { data: null };
+          if (changes) Object.assign(row, structuredClone(changes), { updated_at: crypto.randomUUID() });
+          return { data: structuredClone(row) };
+        },
+      };
+      return query;
+    },
+    refresh: async (value: string) => {
+      assert.equal(value, "owner-refresh");
+      refreshCalls++;
+      return { accessToken: "owner-access", expiresIn: 3600 };
+    },
+    status: async (token: string, id: string) => {
+      assert.equal(token, "owner-access");
+      assert.equal(id, "accepted");
+      if (temporary) { temporary = false; throw Object.assign(new Error("Temporary quota issue"), { status: 429 }); }
+      return { channelId, processingStatus: processing, uploadStatus: "processed", privacyStatus: "private", thumbnailUrl: "provider.jpg" };
+    },
+    thumbnail: async (input: any) => {
+      assert.equal(input.videoId, "accepted");
+      assert.equal(input.thumbnailUrl, "selected.png");
+      thumbnailCalls++;
+      if (failThumbnail) throw new Error("Channel lacks thumbnail permission.");
+      return [{ default: { url: "provider.jpg" } }];
+    },
+  };
+  const globals = globalThis as any;
+  globals.youtubeTest = mock;
+  const mocks = {
+    "@/lib/supabaseAdmin": "export default globalThis.youtubeTest",
+    "@/lib/publishing-policy": "export const publishingAllowed = () => true",
+    "./client": "export const fetchYouTubeVideoStatus = globalThis.youtubeTest.status; export const refreshYouTubeAccessToken = globalThis.youtubeTest.refresh",
+    "./upload": "export const setYouTubeThumbnail = globalThis.youtubeTest.thumbnail",
+  };
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      const source = mocks[specifier];
+      if (source) return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(source)}` };
+      return next(specifier === "./post-state" ? "./post-state.ts" : specifier, context);
+    },
+  });
+  try {
+    const { reconcileYouTube } = await import("../src/lib/youtube/reconcile.ts");
+    const snapshot = structuredClone(post);
+    const results = await Promise.allSettled([reconcileYouTube(snapshot), reconcileYouTube(snapshot)]);
+    assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+    assert.equal(refreshCalls, 1);
+    assert.equal(post.status, "published");
+    assert.equal(post.provider_receipt.youtube.thumbnailStatus, "waiting");
+    assert.equal(thumbnailCalls, 0);
+
+    processing = "succeeded";
+    temporary = true;
+    await reconcileYouTube(structuredClone(post), { manual: true });
+    assert.equal(post.status, "published");
+    assert.equal(post.provider_receipt.youtube.thumbnailStatus, "failed");
+    assert.equal(post.provider_receipt.youtube.visibility, "private");
+    failThumbnail = false;
+    await reconcileYouTube(structuredClone(post), { manual: true, retry: true });
+    assert.equal(thumbnailCalls, 2);
+    assert.equal(post.provider_receipt.youtube.thumbnailStatus, "applied");
+    assert.equal(post.provider_receipt.olderReceipt, "preserved");
+
+    channelId = "different-channel";
+    await assert.rejects(reconcileYouTube(structuredClone(post), { manual: true, retry: true }), /different channel/);
+    assert.equal(thumbnailCalls, 2);
+    assert.equal(post.youtube_video_id, "accepted");
+  } finally {
+    hooks.deregister();
+    delete globals.youtubeTest;
+  }
+});

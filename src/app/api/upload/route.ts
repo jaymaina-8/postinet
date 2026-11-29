@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import supabaseAdmin from '@/lib/supabaseAdmin';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { maxThumbnailSize, validateThumbnail } from '@/lib/youtube/upload';
 
 // Next.js App Router configuration for larger file uploads
 // This increases the body size limit from the default 1MB to 10GB
@@ -29,10 +30,11 @@ export async function POST(req: NextRequest) {
     }
 
     // Validate file size (max 10GB)
-    const maxSize = 10 * 1024 * 1024 * 1024; // 10GB
+    const thumbnail = formData.get('purpose') === 'youtube-thumbnail';
+    const maxSize = thumbnail ? maxThumbnailSize : 10 * 1024 * 1024 * 1024;
     if (file.size > maxSize) {
       return NextResponse.json(
-        { error: 'File size exceeds 10GB limit' },
+        { error: thumbnail ? 'Thumbnail exceeds 2 MB.' : 'File size exceeds 10GB limit' },
         { status: 400 }
       );
     }
@@ -40,7 +42,7 @@ export async function POST(req: NextRequest) {
     const contentType = file.type || 'application/octet-stream';
 
     // Generate unique filename
-    const fileExt = file.name.includes('.') ? file.name.split('.').pop() : 'bin';
+    const fileExt = thumbnail ? (contentType === 'image/png' ? 'png' : 'jpg') : file.name.includes('.') ? file.name.split('.').pop() : 'bin';
     const fileName = `${user.id}/${Date.now()}-${Math.random()
       .toString(36)
       .substring(7)}.${fileExt}`;
@@ -48,6 +50,13 @@ export async function POST(req: NextRequest) {
     // Convert File to ArrayBuffer
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
+    if (thumbnail) {
+      try {
+        await validateThumbnail(buffer, contentType);
+      } catch (error) {
+        return NextResponse.json({ error: (error as Error).message }, { status: 400 });
+      }
+    }
 
     // Upload to Supabase Storage
     const { data: uploadData, error: uploadError } = await supabaseAdmin.storage

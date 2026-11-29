@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
     const { data: scheduledPosts, error } = await supabaseAdmin
       .from('posts')
       .select(
-        'id, content, title, description, media_url, platform, platform_account_id, scheduled_at, status, error_message, visibility, youtube_video_id, yt_processing_status, yt_upload_status, yt_failure_reason'
+        'id, content, title, description, media_url, media_type, media_items, provider_receipt, platform, platform_account_id, scheduled_at, status, error_message, visibility, youtube_video_id, provider_post_id, platform_post_id, yt_upload_type, yt_processing_status, yt_upload_status, yt_failure_reason'
       )
       .eq('user_id', user.id)
       .not('scheduled_at', 'is', null)
@@ -204,6 +204,7 @@ export async function POST(req: NextRequest) {
       .eq('user_id', user.id)
       .eq('platform_account_id', platformAccountId || '')
       .eq('published_once', false)
+      .is('provider_post_id', null).is('youtube_video_id', null).is('platform_post_id', null)
       .in('status', ['draft', 'scheduled', 'cancelled', 'failed'])
       .select()
       .maybeSingle();
