@@ -14,6 +14,8 @@ interface ScheduledPost {
   content: string | null;
   title: string | null;
   media_url: string | null;
+  provider_status?: string | null;
+  publishing_mode?: string | null;
 }
 
 type ViewMode = "day" | "week" | "month";
@@ -43,6 +45,8 @@ function getPlatformBadge(platform: string) {
   const styles = {
     facebook: "bg-blue-500/20 text-blue-200 border border-blue-500/30",
     youtube: "bg-red-500/20 text-red-200 border border-red-500/30",
+    instagram: "bg-pink-500/20 text-pink-200 border border-pink-500/30",
+    tiktok: "bg-cyan-500/20 text-cyan-100 border border-cyan-500/30",
   };
   return (
     <span className={`px-2 py-1 rounded-full text-xs font-semibold ${styles[platform as keyof typeof styles] || styles.facebook}`}>
@@ -225,6 +229,7 @@ export default function SchedulerView() {
                           <p className="text-zinc-100">
                             {scheduledPost.title || scheduledPost.content || "Untitled post"}
                           </p>
+                          {scheduledPost.platform === "tiktok" && <p className="text-xs text-zinc-400">{scheduledPost.publishing_mode === "inbox" ? "Scheduled delivery to TikTok; public publication happens later in TikTok." : "Direct Post will revalidate creator settings at delivery time."}{scheduledPost.provider_status ? ` Status: ${scheduledPost.provider_status.replaceAll("_", " ")}.` : ""}</p>}
                           {scheduledPost.status === "failed" && (
                             <p className="text-sm text-rose-300">
                               {scheduledPost.error_message || "Failed to publish. Please review your connection and try again."}

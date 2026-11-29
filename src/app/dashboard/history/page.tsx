@@ -32,6 +32,9 @@ interface Post {
   yt_upload_status?: string | null;
   yt_failure_reason?: string | null;
   error_message?: string | null;
+  provider_status?: string | null;
+  publishing_mode?: string | null;
+  provider_receipt?: any;
   metrics: any;
   created_at: string;
   status: 'draft' | 'scheduled' | 'published' | 'failed' | 'cancelled' | 'publishing' | 'uploading';
@@ -214,6 +217,8 @@ function HistoryPageContent() {
     const styles = {
       facebook: 'bg-blue-500/20 text-blue-200 border border-blue-500/30',
       youtube: 'bg-red-500/20 text-red-200 border border-red-500/30',
+      instagram: 'bg-pink-500/20 text-pink-200 border border-pink-500/30',
+      tiktok: 'bg-cyan-500/20 text-cyan-100 border border-cyan-500/30',
     };
     const key = platform || 'facebook';
     return (
@@ -297,6 +302,14 @@ function HistoryPageContent() {
                     )}
                     <YouTubePostActions post={post} refresh={fetchPosts} channel={accounts.find((account) =>
                       account.platform === "youtube" && account.accountId === post.platform_account_id)?.name} />
+                    {post.platform === PLATFORMS.TIKTOK && <div className="flex flex-wrap items-center gap-3 text-xs">
+                      <span className="text-zinc-400">{post.publishing_mode === "inbox" ? "Send to TikTok" : "Direct Post"}{post.provider_status ? ` · ${post.provider_status.replaceAll("_", " ")}` : ""}</span>
+                      {post.content && <button type="button" className="text-emerald-300 hover:underline" onClick={() => navigator.clipboard.writeText(post.content || "")}>Copy caption</button>}
+                      {(post.provider_post_id || post.platform_post_id) && <button type="button" className="text-emerald-300 hover:underline" onClick={async () => { const response = await fetch('/api/tiktok/status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ postId: post.id }) }); const body = await response.json().catch(() => ({})); if (!response.ok) alert(body.error || 'Could not refresh TikTok status.'); await fetchPosts(); }}>Refresh status</button>}
+                      {post.provider_status === 'awaiting_creator_action' && <a className="text-emerald-300 hover:underline" href="https://www.tiktok.com/" target="_blank" rel="noreferrer">Open TikTok</a>}
+                      {post.provider_receipt?.tiktok?.provider_url && <a className="text-emerald-300 hover:underline" href={post.provider_receipt.tiktok.provider_url} target="_blank" rel="noreferrer">View published video</a>}
+                      {post.provider_status === 'reconnect_required' && <Link className="text-amber-300 hover:underline" href="/dashboard/accounts">Reconnect account</Link>}
+                    </div>}
                     {post.status === "failed" && (
                       <p className="text-sm text-rose-300">
                         {post.error_message || "Failed to publish. Please review your connection and try again."}

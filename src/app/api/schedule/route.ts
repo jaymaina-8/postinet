@@ -14,14 +14,17 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { data: scheduledPosts, error } = await supabaseAdmin
+    const fields = 'id, content, title, description, media_url, media_type, media_items, provider_receipt, provider_status, platform, platform_account_id, scheduled_at, status, error_message, visibility, youtube_video_id, provider_post_id, platform_post_id, yt_upload_type, yt_processing_status, yt_upload_status, yt_failure_reason';
+    const fetchScheduled = (projection: string) => supabaseAdmin
       .from('posts')
-      .select(
-        'id, content, title, description, media_url, media_type, media_items, provider_receipt, platform, platform_account_id, scheduled_at, status, error_message, visibility, youtube_video_id, provider_post_id, platform_post_id, yt_upload_type, yt_processing_status, yt_upload_status, yt_failure_reason'
-      )
+      .select(projection)
       .eq('user_id', user.id)
       .not('scheduled_at', 'is', null)
       .order('scheduled_at', { ascending: true });
+    let { data: scheduledPosts, error } = await fetchScheduled(fields + ',publishing_mode');
+    if (error?.code === '42703' || error?.code === 'PGRST204') {
+      ({ data: scheduledPosts, error } = await fetchScheduled(fields));
+    }
 
     if (error) {
       throw error;
@@ -39,6 +42,7 @@ export async function GET(req: NextRequest) {
 
 // POST: Schedule a new post
 import { publishingUnavailable } from "@/lib/publishing-policy";
+import { tikTokDirectPostEnabled, tikTokUploadEnabled } from '@/lib/tiktok/config';
 
 export async function POST(req: NextRequest) {
   const unavailable = publishingUnavailable();
@@ -183,6 +187,19 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      platformAccountId = account.platform_account_id;
+    } else if (platform === PLATFORMS.TIKTOK) {
+      const { data: account, error: accountError } = await supabaseAdmin.from('platform_accounts')
+        .select('id,platform_account_id,connection_status,granted_scopes').eq('user_id', user.id).eq('platform', PLATFORMS.TIKTOK)
+        .eq('platform_account_id', platformAccountId || '').maybeSingle();
+      if (accountError || !account || account.connection_status !== 'connected') return NextResponse.json({ error: 'Connected TikTok account required to schedule delivery' }, { status: 400 });
+      const { data: credential } = await supabaseAdmin.from('platform_account_credentials').select('platform_account_id').eq('platform_account_id', account.id).eq('user_id', user.id).eq('platform', PLATFORMS.TIKTOK).maybeSingle();
+      if (!credential) return NextResponse.json({ error: 'TikTok account must be reconnected before scheduling' }, { status: 400 });
+      const { data: settings } = await supabaseAdmin.from('posts').select('publishing_mode,publishing_consent_at,tiktok_settings').eq('id', postId).eq('user_id', user.id).maybeSingle();
+      const requiredScope = settings?.publishing_mode === 'direct' ? 'video.publish' : 'video.upload';
+      if (settings?.publishing_mode === 'direct' ? !tikTokDirectPostEnabled() : !tikTokUploadEnabled()) return NextResponse.json({ error: settings?.publishing_mode === 'direct' ? 'TikTok Direct Post is disabled' : 'Send to TikTok is disabled' }, { status: 503 });
+      if (!settings?.publishing_consent_at || settings?.tiktok_settings?.consent !== true) return NextResponse.json({ error: 'Explicit TikTok delivery consent is required before scheduling' }, { status: 400 });
+      if (!account.granted_scopes?.includes(requiredScope)) return NextResponse.json({ error: `Reconnect TikTok and grant ${requiredScope}` }, { status: 400 });
       platformAccountId = account.platform_account_id;
     }
 

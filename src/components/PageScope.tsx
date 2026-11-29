@@ -52,10 +52,11 @@ export function PageScopeProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      const [facebookResult, youtubeResponse, instagramResponse] = await Promise.all([
+      const [facebookResult, youtubeResponse, instagramResponse, tiktokResponse] = await Promise.all([
         fetchFacebookAccounts(),
         fetch("/api/youtube/connection", { cache: "no-store" }),
         fetch("/api/instagram/accounts"),
+        fetch("/api/tiktok/accounts"),
       ]);
 
       if (facebookResult.error && !facebookResult.error.message?.includes("does not exist")) {
@@ -93,7 +94,14 @@ export function PageScopeProvider({ children }: { children: React.ReactNode }) {
             }))
         : [];
 
-      setAccounts([...facebookAccounts, ...youtubeAccounts, ...instagramAccounts]);
+      const tiktokBody = await tiktokResponse.json().catch(() => ({ accounts: [] }));
+      const tiktokAccounts = tiktokResponse.ok
+        ? (tiktokBody.accounts || []).filter((account: any) => account.connection_status === "connected").map((account: any) => ({
+            platform: PLATFORMS.TIKTOK, accountId: account.platform_account_id as string,
+            name: account.username ? `@${account.username}` : account.display_name || "TikTok Creator", recordId: account.id as string,
+          })) : [];
+
+      setAccounts([...facebookAccounts, ...youtubeAccounts, ...instagramAccounts, ...tiktokAccounts]);
     } finally {
       setLoading(false);
     }
@@ -164,7 +172,7 @@ export function PageScopeIndicator() {
             ? "Facebook"
             : selectedAccount.platform === PLATFORMS.INSTAGRAM
               ? "Instagram"
-              : "YouTube"})
+              : selectedAccount.platform === PLATFORMS.TIKTOK ? "TikTok" : "YouTube"})
         </span>
         <button
           type="button"
@@ -190,7 +198,7 @@ export function PageGate({ children }: { children: React.ReactNode }) {
       <div className="max-w-xl mx-auto mt-12 bg-zinc-900/60 border border-zinc-800 rounded-xl p-8 text-center">
         <h2 className="text-xl font-semibold text-zinc-100 mb-2">Connect a destination</h2>
         <p className="text-zinc-400 mb-6">
-          Connect a Facebook Page, Instagram professional account, or YouTube Channel before creating or scheduling content.
+          Connect a Facebook Page, Instagram professional account, YouTube Channel, or TikTok creator before creating content.
         </p>
         <Link
           href="/dashboard/accounts"
@@ -223,7 +231,7 @@ export function PageGate({ children }: { children: React.ReactNode }) {
                   ? "Facebook"
                   : account.platform === PLATFORMS.INSTAGRAM
                     ? "Instagram"
-                    : "YouTube"}
+                    : account.platform === PLATFORMS.TIKTOK ? "TikTok" : "YouTube"}
               </span>
             </button>
           ))}

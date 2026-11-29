@@ -18,6 +18,9 @@ interface ConnectedAccount {
   profile_picture_url?: string | null;
   connection_status?: string;
   platform_account_id?: string;
+  granted_scopes?: string[];
+  publishing_capabilities?: { direct?: boolean; inbox?: boolean };
+  provider_metadata?: { sandbox?: boolean };
 }
 
 type FacebookSelectionPage = {
@@ -48,6 +51,8 @@ function AccountsPageContent() {
   const youtubeError = searchParams.get("youtube_error");
   const instagramConnected = searchParams.get("instagram") === "connected";
   const instagramError = searchParams.get("instagram_error");
+  const tiktokConnected = searchParams.get("tiktok") === "connected";
+  const tiktokError = searchParams.get("tiktok_error");
   const onboarding = searchParams.get("onboarding") === "1";
   const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
   const [loading, setLoading] = useState(true);
@@ -81,10 +86,11 @@ function AccountsPageContent() {
       let accountsData: ConnectedAccount[] = [];
       let accountsError = null;
 
-      const [facebookResult, youtubeResponse, instagramResponse] = await Promise.all([
+      const [facebookResult, youtubeResponse, instagramResponse, tiktokResponse] = await Promise.all([
         fetchFacebookAccounts(),
         fetch("/api/youtube/connection?validate=1", { cache: "no-store" }),
         fetch("/api/instagram/accounts?validate=1"),
+        fetch("/api/tiktok/accounts?validate=1"),
       ]);
 
       if (facebookResult.error && !facebookResult.error.message?.includes("does not exist")) {
@@ -123,7 +129,16 @@ function AccountsPageContent() {
           })) as ConnectedAccount[]
         : [];
 
-      accountsData = [...facebookAccounts, ...youtubeAccounts, ...instagramAccounts];
+      const tiktokBody = await tiktokResponse.json().catch(() => ({ accounts: [] }));
+      const tiktokAccounts = tiktokResponse.ok ? (tiktokBody.accounts || []).map((acc: any) => ({
+        id: acc.id, platform: PLATFORMS.TIKTOK, platform_username: acc.username || acc.display_name || null,
+        facebook_page_name: null, connected: acc.connection_status === "connected", connection_status: acc.connection_status,
+        profile_picture_url: acc.profile_picture_url || null, platform_account_id: acc.platform_account_id,
+        created_at: acc.connected_at || acc.created_at, expires_at: acc.token_expires_at ? new Date(acc.token_expires_at).getTime() : null,
+        granted_scopes: acc.granted_scopes || [], publishing_capabilities: acc.publishing_capabilities || {}, provider_metadata: acc.provider_metadata || {},
+      })) as ConnectedAccount[] : [];
+
+      accountsData = [...facebookAccounts, ...youtubeAccounts, ...instagramAccounts, ...tiktokAccounts];
 
       // Check if error exists AND has meaningful content
       if (accountsError && accountsError.message) {
@@ -168,6 +183,8 @@ function AccountsPageContent() {
       setSuccess('Instagram account connected successfully!');
       fetchAccounts();
       window.history.replaceState({}, '', window.location.pathname);
+    } else if (tiktokConnected) {
+      setSuccess('TikTok account connected successfully!'); fetchAccounts(); window.history.replaceState({}, '', window.location.pathname);
     } else if (facebookError) {
       setError(`Facebook connection failed: ${decodeURIComponent(facebookError)}`);
       setTimeout(() => {
@@ -181,8 +198,10 @@ function AccountsPageContent() {
     } else if (instagramError) {
       setError(`Instagram connection failed: ${decodeURIComponent(instagramError)}`);
       window.history.replaceState({}, '', window.location.pathname);
+    } else if (tiktokError) {
+      setError(`TikTok connection failed: ${decodeURIComponent(tiktokError)}`); window.history.replaceState({}, '', window.location.pathname);
     }
-  }, [facebookConnected, youtubeConnected, instagramConnected, facebookError, youtubeError, instagramError, router]);
+  }, [facebookConnected, youtubeConnected, instagramConnected, tiktokConnected, facebookError, youtubeError, instagramError, tiktokError, router]);
 
   useEffect(() => {
     if (!facebookSelecting) return;
@@ -243,10 +262,10 @@ function AccountsPageContent() {
     setError(null);
     setSuccess(null);
 
-    if (platform === PLATFORMS.FACEBOOK || platform === PLATFORMS.INSTAGRAM) {
+    if (platform === PLATFORMS.FACEBOOK || platform === PLATFORMS.INSTAGRAM || platform === PLATFORMS.TIKTOK) {
       try {
         const response = await fetch(
-          platform === PLATFORMS.FACEBOOK ? "/api/facebook/auth-url" : "/api/instagram/auth-url",
+          platform === PLATFORMS.FACEBOOK ? "/api/facebook/auth-url" : platform === PLATFORMS.INSTAGRAM ? "/api/instagram/auth-url" : "/api/tiktok/auth-url",
           { method: "GET" },
         );
         if (!response.ok) {
@@ -309,6 +328,7 @@ function AccountsPageContent() {
         ? `/api/facebook/connection?accountId=${encodeURIComponent(accountId || "")}`
         : platform === PLATFORMS.INSTAGRAM
           ? `/api/instagram/accounts?accountId=${encodeURIComponent(accountId || "")}`
+          : platform === PLATFORMS.TIKTOK ? `/api/tiktok/accounts?accountId=${encodeURIComponent(accountId || "")}`
           : `/api/youtube/connection?accountId=${encodeURIComponent(accountId || "")}`;
       
       const response = await fetch(endpoint, {
@@ -367,12 +387,14 @@ function AccountsPageContent() {
             </svg>
           </div>
         );
+      case PLATFORMS.TIKTOK:
+        return <div className="w-12 h-12 rounded-xl bg-black border border-zinc-700 flex items-center justify-center text-white text-xl font-bold">♪</div>;
       default:
         return null;
     }
   }
 
-  const platformsToShow: Platform[] = [PLATFORMS.FACEBOOK, PLATFORMS.YOUTUBE, PLATFORMS.INSTAGRAM];
+  const platformsToShow: Platform[] = [PLATFORMS.FACEBOOK, PLATFORMS.YOUTUBE, PLATFORMS.INSTAGRAM, PLATFORMS.TIKTOK];
 
   // Previous structure: platform cards with inline actions and security footer.
   return (
@@ -508,10 +530,11 @@ function AccountsPageContent() {
                             <img src={item.profile_picture_url} alt="" className="h-8 w-8 rounded-lg object-cover" />
                           ) : null}
                           <div>
-                            <p className="text-sm text-zinc-200">{item.facebook_page_name || (platform === PLATFORMS.INSTAGRAM ? `@${item.platform_username || "instagram"}` : item.platform_username || "YouTube channel")}</p>
+                            <p className="text-sm text-zinc-200">{item.facebook_page_name || ((platform === PLATFORMS.INSTAGRAM || platform === PLATFORMS.TIKTOK) ? `${item.platform_username || PLATFORM_LABELS[platform]}` : item.platform_username || "YouTube channel")}</p>
                             <p className={`text-xs ${item.connected && !isTokenExpired(item.expires_at) ? "text-emerald-400" : "text-rose-300"}`}>
                               {item.connected && !isTokenExpired(item.expires_at) ? "Connected" : "Reconnect required"}
                             </p>
+                            {platform === PLATFORMS.TIKTOK && <p className="text-xs text-zinc-500">{item.publishing_capabilities?.direct ? "Direct Post" : "No Direct Post"} · {item.publishing_capabilities?.inbox ? "Send to TikTok" : "No assisted upload"}{item.provider_metadata?.sandbox !== false ? " · Sandbox" : ""}</p>}
                           </div>
                         </div>
                         <div className="flex items-center gap-3">
@@ -549,6 +572,7 @@ function AccountsPageContent() {
           <p>
             <strong>Instagram:</strong> Connect a professional account through Meta Unified Login. Postinet stores its credential server-side only.
           </p>
+          <p><strong>TikTok:</strong> Sandbox and unaudited Direct Post remain restricted. “Send to TikTok” requires finishing the post in TikTok.</p>
           <p>
             <strong>Token Expired?</strong> Social media tokens expire periodically for security. 
             Simply click "Reconnect" to refresh your connection.

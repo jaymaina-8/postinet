@@ -8,6 +8,9 @@ import { YouTubeUploadUncertain, uploadYouTubeVideo } from '@/lib/youtube/upload
 import { reconcileYouTube, reconciliationFields } from '@/lib/youtube/reconcile';
 import { InstagramProviderError } from '@/lib/instagram/client';
 import { publishInstagramPost } from '@/lib/instagram/publish';
+import { deliverTikTokPost } from '@/lib/tiktok/delivery';
+import { reconcileTikTokPost } from '@/lib/tiktok/reconcile';
+import { tikTokDirectPostEnabled, tikTokUploadEnabled } from '@/lib/tiktok/config';
 
 /**
  * Cron is stateless; scheduling is database-driven.
@@ -73,6 +76,11 @@ export async function POST(request: Request) {
       }
     }));
     const youtubePublishedCount = reconciled.filter((item) => item.status === 'fulfilled' && item.value?.transitioned).length;
+    const tiktokPending = await supabaseAdmin.from('posts').select('id,user_id,platform_account_id,provider_post_id,publishing_mode,tiktok_settings')
+      .eq('platform', PLATFORMS.TIKTOK).eq('status', 'publishing').not('provider_post_id', 'is', null)
+      .or('provider_last_checked_at.is.null,provider_last_checked_at.lt.' + new Date(Date.now() - 60_000).toISOString()).limit(10);
+    const tiktokReconciled = await Promise.allSettled((tiktokPending.data || []).map((post: any) => reconcileTikTokPost(post)));
+    const tiktokPublishedCount = tiktokReconciled.filter((item) => item.status === 'fulfilled' && item.value.transitioned).length;
 
     const { data: scheduledPosts, error } = await supabaseAdmin
       .from('posts')
@@ -95,7 +103,7 @@ export async function POST(request: Request) {
       )
       .eq('status', 'scheduled')
       .eq('published_once', false)
-      .in('platform', [PLATFORMS.FACEBOOK, PLATFORMS.YOUTUBE, PLATFORMS.INSTAGRAM])
+      .in('platform', [PLATFORMS.FACEBOOK, PLATFORMS.YOUTUBE, PLATFORMS.INSTAGRAM, PLATFORMS.TIKTOK])
       // A delayed or missed cron invocation must still pick up every due post.
       .lte('scheduled_at', nowIso)
       .order('scheduled_at', { ascending: true });
@@ -111,9 +119,10 @@ export async function POST(request: Request) {
       return NextResponse.json({
         ok: true,
         processed: 0,
-        published: youtubePublishedCount,
+        published: youtubePublishedCount + tiktokPublishedCount,
         failed: 0,
         run_id: runId,
+        tiktok_published_count: tiktokPublishedCount,
       });
     }
 
@@ -125,12 +134,21 @@ export async function POST(request: Request) {
     let fbFailedCount = 0;
     let instagramPublishedCount = 0;
     let instagramFailedCount = 0;
+    let tiktokAcceptedCount = 0;
+    let tiktokFailedCount = 0;
 
     for (const scheduledPost of scheduledPosts) {
+      const tiktokSettings = scheduledPost.platform === PLATFORMS.TIKTOK
+        ? await supabaseAdmin.from('posts').select('publishing_mode,publishing_consent_at,tiktok_settings')
+          .eq('id', scheduledPost.id).eq('status', 'scheduled').eq('scheduled_at', scheduledPost.scheduled_at).maybeSingle()
+        : null;
+      if (tiktokSettings && (!tiktokSettings.data ||
+          (tiktokSettings.data.publishing_mode === 'direct' ? !tikTokDirectPostEnabled() : !tikTokUploadEnabled()))) continue;
       const processedAt = new Date().toISOString();
       const { data: claimedPost, error: claimError } = await supabaseAdmin
         .from('posts')
-        .update({ status: 'publishing', updated_at: processedAt })
+        .update({ status: 'publishing', updated_at: processedAt,
+          ...(tiktokSettings ? { provider_status: 'uploading' } : {}) })
         .eq('id', scheduledPost.id)
         .eq('status', 'scheduled')
         .eq('published_once', false)
@@ -348,6 +366,16 @@ export async function POST(request: Request) {
         continue;
       }
 
+      if (scheduledPost.platform === PLATFORMS.TIKTOK) {
+        try {
+          await deliverTikTokPost({ ...scheduledPost, ...tiktokSettings?.data });
+          tiktokAcceptedCount += 1;
+        } catch {
+          tiktokFailedCount += 1;
+        }
+        continue;
+      }
+
       if (scheduledPost.platform !== PLATFORMS.YOUTUBE) {
         const { error: updateError } = await supabaseAdmin
           .from('posts')
@@ -469,8 +497,8 @@ export async function POST(request: Request) {
     return NextResponse.json({
       ok: true,
       processed: claimedCount,
-      published: youtubePublishedCount + fbPublishedCount + instagramPublishedCount,
-      failed: youtubeFailedCount + fbFailedCount + instagramFailedCount,
+      published: youtubePublishedCount + fbPublishedCount + instagramPublishedCount + tiktokPublishedCount,
+      failed: youtubeFailedCount + fbFailedCount + instagramFailedCount + tiktokFailedCount,
       run_id: runId,
       youtube_accepted_count: youtubeAcceptedCount,
       youtube_published_count: youtubePublishedCount,
@@ -479,6 +507,9 @@ export async function POST(request: Request) {
       fb_failed_count: fbFailedCount,
       instagram_published_count: instagramPublishedCount,
       instagram_failed_count: instagramFailedCount,
+      tiktok_accepted_count: tiktokAcceptedCount,
+      tiktok_published_count: tiktokPublishedCount,
+      tiktok_failed_count: tiktokFailedCount,
     });
   } catch (error: any) {
     console.error('[CRON] Scheduled publish error:', error);
