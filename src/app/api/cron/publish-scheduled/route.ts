@@ -2,9 +2,9 @@ import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import supabaseAdmin from '@/lib/supabaseAdmin';
 import { PLATFORMS } from '@/lib/platforms';
-import { postToFacebook } from '@/lib/facebook/postToFacebook';
+import { FacebookProviderError, postToFacebook } from '@/lib/facebook/postToFacebook';
 import { fetchYouTubeVideoStatus, refreshYouTubeAccessToken } from '@/lib/youtube/client';
-import { uploadYouTubeVideo } from '@/lib/youtube/upload';
+import { setYouTubeThumbnail, uploadYouTubeVideo } from '@/lib/youtube/upload';
 import { InstagramProviderError } from '@/lib/instagram/client';
 import { publishInstagramPost } from '@/lib/instagram/publish';
 
@@ -242,7 +242,7 @@ export async function POST(request: Request) {
           const { error: postUpdateError } = await supabaseAdmin
             .from('posts')
             .update({
-              status: 'failed',
+              status: postError instanceof FacebookProviderError && postError.ambiguous ? 'publishing' : 'failed',
               error_message: postError?.message || 'Failed to publish to Facebook',
               updated_at: processedAt,
             })
@@ -409,6 +409,19 @@ export async function POST(request: Request) {
           visibility: (scheduledPost.visibility || 'private') as 'public' | 'unlisted' | 'private',
           mediaUrl: scheduledPost.media_url,
         });
+        await supabaseAdmin.from('posts').update({
+          status: 'publishing',
+          published_once: true,
+          provider_post_id: uploadResult.videoId,
+          platform_post_id: uploadResult.videoId,
+          youtube_video_id: uploadResult.videoId,
+          yt_upload_status: 'uploaded',
+          updated_at: processedAt,
+        }).eq('id', scheduledPost.id).eq('status', 'publishing');
+        const thumbnailUrl = Array.isArray(scheduledPost.media_items)
+          ? scheduledPost.media_items.find((item: any, index: number) => index > 0 && item?.type === 'image')?.url
+          : null;
+        if (thumbnailUrl) await setYouTubeThumbnail({ accessToken, videoId: uploadResult.videoId, thumbnailUrl });
 
         const videoStatus = await fetchYouTubeVideoStatus(accessToken, uploadResult.videoId);
         const failureReason =
@@ -494,6 +507,7 @@ export async function POST(request: Request) {
     }
 
     for (const post of pollingCandidates.data || []) {
+      try {
       const lastCheckedAt = post.yt_last_checked_at
         ? new Date(post.yt_last_checked_at).getTime()
         : 0;
@@ -552,6 +566,11 @@ export async function POST(request: Request) {
           updated_at: nowIso,
         })
         .eq('id', post.id);
+      } catch (pollError) {
+        console.error(
+          `[CRON] run_id=${runId} youtube_status_poll_failed post_id=${post.id} error=${pollError instanceof Error ? pollError.message : 'unknown'}`
+        );
+      }
     }
 
     console.log(

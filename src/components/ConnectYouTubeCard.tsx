@@ -5,7 +5,6 @@ import { useSearchParams } from "next/navigation";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import supabase from "@/lib/supabaseClient";
-import { PLATFORMS } from "@/lib/platforms";
 
 type ConnectedAccount = {
   id: string;
@@ -54,38 +53,11 @@ export default function ConnectYouTubeCard() {
         return;
       }
 
-      // Try fetching with all columns, fall back to basic if some don't exist
-      let accountData = null;
-      
-      const result = await supabase
-        .from("platform_accounts")
-        .select("id, display_name, created_at")
-        .eq("platform", PLATFORMS.YOUTUBE)
-        .maybeSingle();
-
-      if (result.error && result.error.message?.includes("does not exist")) {
-        // Fallback: try with only basic columns
-        const fallbackResult = await supabase
-          .from("platform_accounts")
-          .select("id, created_at")
-          .eq("platform", PLATFORMS.YOUTUBE)
-          .maybeSingle();
-        
-        if (fallbackResult.data) {
-          accountData = {
-            ...fallbackResult.data,
-            display_name: null,
-          };
-        }
-      } else if (result.error && result.error.code !== "PGRST116" && result.error.message) {
-        setError(result.error.message);
-        setAccount(null);
-        return;
-      } else {
-        accountData = result.data;
-      }
-
-      setAccount(accountData ?? null);
+      const response = await fetch("/api/youtube/connection", { cache: "no-store" });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || "Unable to load YouTube channels");
+      const first = body.accounts?.[0];
+      setAccount(first ? { id: first.id, display_name: first.display_name, created_at: first.created_at } : null);
     } catch (err) {
       console.error("Error in fetchConnection:", err);
       setAccount(null);
@@ -135,7 +107,7 @@ export default function ConnectYouTubeCard() {
         setError("You need to be signed in to disconnect.");
         return;
       }
-      const response = await fetch("/api/youtube/connection", {
+      const response = await fetch(`/api/youtube/connection?accountId=${encodeURIComponent(account?.id || "")}`, {
         method: "DELETE",
       });
       if (!response.ok) {

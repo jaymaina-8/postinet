@@ -1,4 +1,4 @@
-import { requirePublishing } from '../publishing-policy';
+import { requirePublishing } from '../publishing-policy.ts';
 
 type UploadInput = {
   accessToken: string;
@@ -11,6 +11,29 @@ type UploadInput = {
 type UploadResult = {
   videoId: string;
 };
+
+export async function setYouTubeThumbnail(input: { accessToken: string; videoId: string; thumbnailUrl: string }) {
+  requirePublishing();
+  const image = await fetch(input.thumbnailUrl);
+  if (!image.ok || !image.body) throw new Error('Failed to fetch the YouTube thumbnail from storage');
+  const response = await fetch(
+    `https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(input.videoId)}&uploadType=media`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${input.accessToken}`,
+        'Content-Type': image.headers.get('content-type') || 'image/jpeg',
+        Accept: 'application/json',
+      },
+      body: image.body,
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' }
+  );
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data?.error?.message || `YouTube thumbnail upload failed (${response.status})`);
+  }
+}
 
 async function fetchMediaStream(mediaUrl: string) {
   const response = await fetch(mediaUrl);

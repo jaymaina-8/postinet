@@ -48,6 +48,7 @@ export interface FacebookPage {
   name: string;
   access_token: string;
   category?: string;
+  picture?: { data?: { url?: string } };
 }
 
 export interface FacebookPagesResponse {
@@ -57,6 +58,7 @@ export interface FacebookPagesResponse {
       before: string;
       after: string;
     };
+    next?: string;
   };
 }
 
@@ -71,14 +73,14 @@ export interface FacebookUserProfile {
  * Hard requirement: do NOT request `email`, and do NOT rely on platform defaults.
  */
 export const FACEBOOK_SCOPES =
-  'public_profile,pages_show_list,pages_manage_metadata,pages_read_engagement';
+  'public_profile,pages_show_list,pages_manage_metadata,pages_read_engagement,pages_manage_posts';
 
 /**
  * Generate Facebook OAuth authorization URL
  * @param redirectUri - The callback URL where Facebook will redirect after authorization
  * @returns Facebook OAuth authorization URL
  */
-export function getFacebookAuthUrl(redirectUri: string): string {
+export function getFacebookAuthUrl(redirectUri: string, state: string): string {
   const appId = process.env.FACEBOOK_APP_ID;
   
   if (!appId) {
@@ -91,7 +93,7 @@ export function getFacebookAuthUrl(redirectUri: string): string {
     redirect_uri: redirectUri,
     scope: FACEBOOK_SCOPES,
     response_type: 'code',
-    state: 'postinet_facebook_oauth',
+    state,
   });
 
   return `${baseUrl}?${params.toString()}`;
@@ -238,24 +240,26 @@ export async function getFacebookProfile(
 export async function getFacebookPages(
   accessToken: string
 ): Promise<FacebookPage[]> {
-  const pagesUrl = `https://graph.facebook.com/v18.0/me/accounts?fields=id,name,access_token,category&access_token=${accessToken}`;
-  
-  const response = await fetch(pagesUrl, {
-    method: 'GET',
-    headers: {
-      'Accept': 'application/json',
-    },
-  });
+  let pagesUrl: string | null = `https://graph.facebook.com/v18.0/me/accounts?fields=id,name,access_token,category,picture.type(normal)&limit=100&access_token=${encodeURIComponent(accessToken)}`;
+  const pages: FacebookPage[] = [];
+  const seen = new Set<string>();
 
-  const data = await response.json();
-
-  if (!response.ok || data.error) {
-    const error = data as FacebookErrorResponse;
-    throw new Error(
-      error.error?.message || `Failed to fetch Facebook pages: ${response.statusText}`
-    );
+  while (pagesUrl) {
+    const response = await fetch(pagesUrl, { headers: { Accept: 'application/json' } });
+    const data = await response.json();
+    if (!response.ok || data.error) {
+      const error = data as FacebookErrorResponse;
+      throw new Error(error.error?.message || `Failed to fetch Facebook pages: ${response.statusText}`);
+    }
+    const page = data as FacebookPagesResponse;
+    for (const item of page.data || []) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        pages.push(item);
+      }
+    }
+    pagesUrl = page.paging?.next || null;
   }
 
-  const pagesData = data as FacebookPagesResponse;
-  return pagesData.data || [];
+  return pages;
 }

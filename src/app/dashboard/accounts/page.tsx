@@ -20,6 +20,14 @@ interface ConnectedAccount {
   platform_account_id?: string;
 }
 
+type FacebookSelectionPage = {
+  id: string;
+  name: string;
+  category: string | null;
+  pictureUrl: string | null;
+  connected: boolean;
+};
+
 // Wrapper component to handle Suspense for useSearchParams
 export default function AccountsPage() {
   return (
@@ -32,7 +40,9 @@ export default function AccountsPage() {
 function AccountsPageContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const facebookConnected = searchParams.get("facebook") === "connected";
+  const facebookResult = searchParams.get("facebook");
+  const facebookConnected = facebookResult === "connected";
+  const facebookSelecting = facebookResult === "select";
   const youtubeConnected = searchParams.get("youtube");
   const facebookError = searchParams.get("facebook_error");
   const youtubeError = searchParams.get("youtube_error");
@@ -44,6 +54,8 @@ function AccountsPageContent() {
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [facebookPages, setFacebookPages] = useState<FacebookSelectionPage[]>([]);
+  const [selectedFacebookPageIds, setSelectedFacebookPageIds] = useState<string[]>([]);
 
   async function fetchAccounts() {
     console.log('fetchAccounts called');
@@ -69,14 +81,9 @@ function AccountsPageContent() {
       let accountsData: ConnectedAccount[] = [];
       let accountsError = null;
 
-      const [facebookResult, youtubeResult, instagramResponse] = await Promise.all([
+      const [facebookResult, youtubeResponse, instagramResponse] = await Promise.all([
         fetchFacebookAccounts(),
-        supabase
-          .from("platform_accounts")
-          .select("id, platform, display_name, created_at, token_expires_at")
-          .eq("user_id", session.user.id)
-          .eq("platform", PLATFORMS.YOUTUBE)
-          .order("created_at", { ascending: false }),
+        fetch("/api/youtube/connection?validate=1", { cache: "no-store" }),
         fetch("/api/instagram/accounts?validate=1"),
       ]);
 
@@ -84,23 +91,18 @@ function AccountsPageContent() {
         accountsError = facebookResult.error;
       }
 
-      if (youtubeResult.error && !youtubeResult.error.message?.includes("does not exist")) {
-        accountsError = youtubeResult.error;
-      }
+      const facebookAccounts = (facebookResult.data || []) as ConnectedAccount[];
 
-      const facebookAccounts = (facebookResult.data || []).filter(acc => {
-        if (acc.platform === PLATFORMS.FACEBOOK) {
-          return acc.connected;
-        }
-        return true;
-      }) as ConnectedAccount[];
-
-      const youtubeAccounts = (youtubeResult.data || []).map(acc => ({
+      const youtubeBody = await youtubeResponse.json().catch(() => ({ accounts: [] }));
+      const youtubeAccounts = (youtubeResponse.ok ? youtubeBody.accounts || [] : []).map((acc: any) => ({
         id: acc.id,
         platform: PLATFORMS.YOUTUBE,
         platform_username: acc.display_name || null,
         facebook_page_name: null,
-        connected: true,
+        connected: acc.connected,
+        connection_status: acc.connection_status,
+        profile_picture_url: acc.profile_picture_url || null,
+        platform_account_id: acc.platform_account_id,
         created_at: acc.created_at,
         expires_at: acc.token_expires_at ? new Date(acc.token_expires_at).getTime() : null,
       })) as ConnectedAccount[];
@@ -181,6 +183,40 @@ function AccountsPageContent() {
       window.history.replaceState({}, '', window.location.pathname);
     }
   }, [facebookConnected, youtubeConnected, instagramConnected, facebookError, youtubeError, instagramError, router]);
+
+  useEffect(() => {
+    if (!facebookSelecting) return;
+    fetch("/api/facebook/selection", { cache: "no-store" })
+      .then(async (response) => {
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || "Unable to load Facebook Pages");
+        setFacebookPages(body.pages || []);
+        setSelectedFacebookPageIds([]);
+      })
+      .catch((caught) => setError(caught instanceof Error ? caught.message : "Unable to load Facebook Pages"));
+  }, [facebookSelecting]);
+
+  async function connectSelectedFacebookPages() {
+    setActionLoading(PLATFORMS.FACEBOOK);
+    setError(null);
+    try {
+      const response = await fetch("/api/facebook/selection", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pageIds: selectedFacebookPageIds }),
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || "Unable to connect Facebook Pages");
+      setSuccess(`${body.connected} Facebook Page${body.connected === 1 ? "" : "s"} connected.`);
+      window.history.replaceState({}, "", window.location.pathname);
+      setFacebookPages([]);
+      await fetchAccounts();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to connect Facebook Pages");
+    } finally {
+      setActionLoading(null);
+    }
+  }
 
   useEffect(() => {
     // Fetch accounts data on initial load
@@ -270,10 +306,10 @@ function AccountsPageContent() {
       }
 
       const endpoint = platform === PLATFORMS.FACEBOOK
-        ? "/api/facebook/connection"
+        ? `/api/facebook/connection?accountId=${encodeURIComponent(accountId || "")}`
         : platform === PLATFORMS.INSTAGRAM
           ? `/api/instagram/accounts?accountId=${encodeURIComponent(accountId || "")}`
-          : "/api/youtube/connection";
+          : `/api/youtube/connection?accountId=${encodeURIComponent(accountId || "")}`;
       
       const response = await fetch(endpoint, {
         method: "DELETE",
@@ -388,112 +424,83 @@ function AccountsPageContent() {
         </div>
       )}
 
+      {facebookSelecting && (
+        <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 p-5 space-y-4">
+          <div>
+            <h2 className="text-lg font-semibold text-white">Choose Facebook Pages</h2>
+            <p className="text-sm text-zinc-300">Select one or more authorized Pages. Existing Page connections stay connected.</p>
+          </div>
+          {facebookPages.length === 0 ? (
+            <p className="text-sm text-zinc-400">Loading authorized Pages...</p>
+          ) : (
+            <div className="grid gap-2 sm:grid-cols-2">
+              {facebookPages.map((page) => {
+                const checked = selectedFacebookPageIds.includes(page.id);
+                return (
+                  <label key={page.id} className="flex items-center gap-3 rounded-lg border border-zinc-700 bg-zinc-950/70 p-3">
+                    {page.pictureUrl ? <img src={page.pictureUrl} alt="" className="h-10 w-10 rounded-lg object-cover" /> : null}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium text-zinc-100">{page.name}</span>
+                      <span className="block text-xs text-zinc-500">{page.connected ? "Connected · select to refresh" : page.category || "Facebook Page"}</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(event) => setSelectedFacebookPageIds((current) => event.target.checked
+                        ? [...current, page.id]
+                        : current.filter((id) => id !== page.id))}
+                      className="h-4 w-4 accent-emerald-500"
+                    />
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          <button
+            onClick={connectSelectedFacebookPages}
+            disabled={actionLoading === PLATFORMS.FACEBOOK || selectedFacebookPageIds.length === 0}
+            className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-zinc-950 disabled:opacity-50"
+          >
+            {actionLoading === PLATFORMS.FACEBOOK ? "Connecting..." : "Connect selected Pages"}
+          </button>
+        </div>
+      )}
+
       {loading ? (
         <div className="text-center py-12 text-zinc-500">Loading accounts...</div>
       ) : (
         <div className="space-y-4">
           {platformsToShow.map((platform) => {
             const platformAccounts = accounts.filter((item) => item.platform === platform);
-            const account = platformAccounts.find((item) => item.connected) || getAccountByPlatform(platform);
-            const expired = account ? isTokenExpired(account.expires_at) : false;
-            const isInstagram = platform === PLATFORMS.INSTAGRAM;
-            
             return (
               <div
                 key={platform}
                 className="border border-zinc-800 bg-zinc-900/60 rounded-xl p-6"
               >
-                <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-start gap-4">
-                    {isInstagram && account?.profile_picture_url ? (
-                      <img src={account.profile_picture_url} alt="" className="h-12 w-12 rounded-xl object-cover" />
-                    ) : getPlatformIcon(platform)}
+                    {getPlatformIcon(platform)}
                     <div>
                       <h3 className="text-lg font-semibold text-white">
                         {PLATFORM_LABELS[platform]}
                       </h3>
-                      
-                      {account ? (
-                        <div className="mt-1 space-y-1">
-                          <div className="flex items-center gap-2">
-                            {expired ? (
-                              <>
-                                <span className="w-2 h-2 rounded-full bg-rose-400" />
-                                <span className="text-sm text-rose-300 font-medium">Token Expired</span>
-                              </>
-                            ) : (
-                              <>
-                                <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                                <span className="text-sm text-emerald-300 font-medium">Connected</span>
-                              </>
-                            )}
-                          </div>
-                          
-                          {platform === PLATFORMS.FACEBOOK && account.facebook_page_name && (
-                            <p className="text-sm text-zinc-300">
-                              Page: <span className="font-medium text-zinc-100">{account.facebook_page_name}</span>
-                            </p>
-                          )}
-                          
-                          {platform === PLATFORMS.YOUTUBE && account.platform_username && (
-                            <p className="text-sm text-zinc-300">
-                              Channel: <span className="font-medium text-zinc-100">{account.platform_username}</span>
-                            </p>
-                          )}
-                          {platform === PLATFORMS.INSTAGRAM && account.platform_username && (
-                            <p className="text-sm text-zinc-300">
-                              Account: <span className="font-medium text-zinc-100">@{account.platform_username}</span>
-                            </p>
-                          )}
-                          
-                          <p className="text-xs text-zinc-500">
-                            Connected on {new Date(account.created_at).toLocaleDateString()}
-                          </p>
-                          <p className="text-xs text-zinc-500">
-                            Permissions: publish content, manage posts
-                          </p>
-                        </div>
-                      ) : (
-                        <p className="text-sm text-zinc-500 mt-1">Not connected</p>
-                      )}
+                      <p className="mt-1 text-sm text-zinc-400">
+                        {platformAccounts.filter((item) => item.connected && !isTokenExpired(item.expires_at)).length} connected
+                        {platformAccounts.length ? ` · ${platformAccounts.length} total` : ""}
+                      </p>
                     </div>
                   </div>
-                  
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                      {account ? (
-                        <>
-                          {(expired || !account.connected) && (
-                            <button
-                              onClick={() => handleConnect(platform)}
-                              disabled={actionLoading === platform}
-                              className="w-full sm:w-auto px-4 py-2 bg-emerald-500 text-zinc-950 text-sm font-semibold rounded-lg hover:bg-emerald-400 transition-colors disabled:opacity-50"
-                            >
-                              {actionLoading === platform ? "Connecting..." : "Reconnect"}
-                            </button>
-                          )}
-                          <button
-                            onClick={() => handleDisconnect(platform, account.id)}
-                            disabled={actionLoading === platform}
-                            className="w-full sm:w-auto px-4 py-2 border border-zinc-700 text-zinc-200 text-sm font-semibold rounded-lg hover:border-zinc-500 transition-colors disabled:opacity-50"
-                          >
-                            {actionLoading === platform ? "..." : "Disconnect"}
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          onClick={() => handleConnect(platform)}
-                          disabled={actionLoading === platform}
-                          className="w-full sm:w-auto px-4 py-2 bg-emerald-500 text-zinc-950 text-sm font-semibold rounded-lg hover:bg-emerald-400 transition-colors disabled:opacity-50"
-                        >
-                          {actionLoading === platform ? "Connecting..." : "Connect"}
-                        </button>
-                      )}
-                    </div>
+                  <button
+                    onClick={() => handleConnect(platform)}
+                    disabled={actionLoading === platform}
+                    className="w-full sm:w-auto px-4 py-2 bg-emerald-500 text-zinc-950 text-sm font-semibold rounded-lg hover:bg-emerald-400 disabled:opacity-50"
+                  >
+                    {actionLoading === platform ? "Connecting..." : platformAccounts.length ? "Add account" : "Connect account"}
+                  </button>
                 </div>
 
-                {isInstagram && platformAccounts.length > 1 && (
+                {platformAccounts.length > 0 && (
                   <div className="mt-4 border-t border-zinc-800 pt-4 space-y-2">
-                    <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Authorized accounts</p>
                     {platformAccounts.map((item) => (
                       <div key={item.id} className="flex items-center justify-between rounded-lg bg-zinc-950 px-3 py-2">
                         <div className="flex items-center gap-3">
@@ -501,28 +508,25 @@ function AccountsPageContent() {
                             <img src={item.profile_picture_url} alt="" className="h-8 w-8 rounded-lg object-cover" />
                           ) : null}
                           <div>
-                            <p className="text-sm text-zinc-200">@{item.platform_username || "instagram"}</p>
-                            <p className="text-xs text-zinc-500">{item.connected ? "Connected" : "Reconnect required"}</p>
+                            <p className="text-sm text-zinc-200">{item.facebook_page_name || (platform === PLATFORMS.INSTAGRAM ? `@${item.platform_username || "instagram"}` : item.platform_username || "YouTube channel")}</p>
+                            <p className={`text-xs ${item.connected && !isTokenExpired(item.expires_at) ? "text-emerald-400" : "text-rose-300"}`}>
+                              {item.connected && !isTokenExpired(item.expires_at) ? "Connected" : "Reconnect required"}
+                            </p>
                           </div>
                         </div>
-                        {item.connected ? (
+                        <div className="flex items-center gap-3">
+                          {(!item.connected || isTokenExpired(item.expires_at)) && (
+                            <button onClick={() => handleConnect(platform)} className="text-xs font-medium text-emerald-400 hover:text-emerald-300">Reconnect</button>
+                          )}
                           <button
                             onClick={() => handleDisconnect(platform, item.id)}
                             className="text-xs text-zinc-400 hover:text-white"
                           >
                             Disconnect
                           </button>
-                        ) : null}
+                        </div>
                       </div>
                     ))}
-                  </div>
-                )}
-                
-                {expired && account && (
-                  <div className="mt-4 bg-rose-500/10 border border-rose-500/30 rounded-lg p-3">
-                    <p className="text-sm text-rose-200">
-                      Your {PLATFORM_LABELS[platform]} token has expired. Please reconnect to continue posting.
-                    </p>
                   </div>
                 )}
               </div>

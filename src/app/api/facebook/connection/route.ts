@@ -22,25 +22,18 @@ export async function GET(req: NextRequest) {
     .eq("user_id", user.id)
     .eq("platform", PLATFORMS.FACEBOOK)
     .not("facebook_page_access_token", "is", null)
-    .single();
+    .order("created_at", { ascending: false });
 
   if (error && error.code !== 'PGRST116') { // PGRST116 = no rows returned
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  if (!data) {
-    return NextResponse.json({ connected: false });
-  }
-
-  return NextResponse.json({
-    connected: true,
-    account: { ...data, connected: true },
-    page_name: data.facebook_page_name,
-    page_id: data.facebook_page_id,
-    username: data.platform_username,
-    created_at: data.created_at,
-    expires_at: data.expires_at,
-  });
+  const accounts = (data || []).map((account) => ({
+    ...account,
+    connected: !account.expires_at || account.expires_at > Date.now(),
+    profile_picture_url: `/api/facebook/picture?accountId=${encodeURIComponent(account.id)}`,
+  }));
+  return NextResponse.json({ connected: accounts.some((account) => account.connected), accounts });
 }
 
 /**
@@ -56,10 +49,12 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const accountId = req.nextUrl.searchParams.get("accountId");
+  if (!accountId) return NextResponse.json({ error: "accountId is required" }, { status: 400 });
   const { error } = await supabaseAdmin
     .from("connected_accounts")
     .delete()
-    .match({ user_id: user.id, platform: PLATFORMS.FACEBOOK });
+    .match({ id: accountId, user_id: user.id, platform: PLATFORMS.FACEBOOK });
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });

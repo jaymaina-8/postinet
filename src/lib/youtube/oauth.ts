@@ -65,7 +65,10 @@ export const YOUTUBE_SCOPES = [
  * @param redirectUri - The callback URL where Google will redirect after authorization
  * @returns YouTube OAuth authorization URL
  */
-export function getYouTubeAuthUrl(redirectUri: string): string {
+export function getYouTubeAuthUrl(
+  redirectUri: string,
+  options?: { state?: string; codeChallenge?: string }
+): string {
   const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
 
   if (!clientId) {
@@ -81,6 +84,11 @@ export function getYouTubeAuthUrl(redirectUri: string): string {
     access_type: 'offline',
     prompt: 'consent',
   });
+  if (options?.state) params.set('state', options.state);
+  if (options?.codeChallenge) {
+    params.set('code_challenge', options.codeChallenge);
+    params.set('code_challenge_method', 'S256');
+  }
 
   return `${baseUrl}?${params.toString()}`;
 }

@@ -1,6 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import supabaseAdmin from '@/lib/supabaseAdmin';
-import { PLATFORMS } from '@/lib/platforms';
 import {
   exchangeFacebookCode,
   getFacebookPages,
@@ -9,14 +7,26 @@ import {
   validateFacebookEnv,
 } from '@/lib/facebook/oauth';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
+import {
+  isValidOAuthState,
+  OAUTH_COOKIE_MAX_AGE,
+  sealPendingFacebookAuthorization,
+} from '@/lib/oauth/flow';
 
 export async function GET(req: NextRequest) {
   try {
     const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim()?.replace(/\/$/, '') || req.nextUrl.origin;
     const { searchParams } = new URL(req.url);
     const code = searchParams.get('code');
+    const state = searchParams.get('state');
     const error = searchParams.get('error');
     const errorDescription = searchParams.get('error_description');
+
+    if (!isValidOAuthState(state, req.cookies.get('postinet_fb_oauth_state')?.value)) {
+      const dashboardUrl = new URL('/dashboard/accounts', appUrl);
+      dashboardUrl.searchParams.set('facebook_error', 'Invalid or expired Facebook authorization. Please try again.');
+      return NextResponse.redirect(dashboardUrl);
+    }
 
     if (error) {
       console.error('Facebook OAuth error:', { error, errorDescription });
@@ -98,86 +108,22 @@ export async function GET(req: NextRequest) {
       return NextResponse.redirect(dashboardUrl);
     }
 
-    const selectedPage = pages[0];
-    if (!selectedPage.access_token) {
-      const dashboardUrl = new URL('/dashboard/accounts', appUrl);
-      dashboardUrl.searchParams.set('facebook_error', 'Facebook Page token missing. Please try again.');
-      return NextResponse.redirect(dashboardUrl);
-    }
-
-    const { data: existingConnection } = await supabaseAdmin
-      .from('connected_accounts')
-      .select('id')
-      .eq('user_id', user.id)
-      .eq('platform', PLATFORMS.FACEBOOK)
-      .single();
-
-    const connectionPayloadBase = {
-      access_token: userAccessToken,
-      refresh_token: null,
-      expires_at: expiresAt,
-      platform_username: platformUsername,
-      facebook_page_id: selectedPage.id,
-      facebook_page_name: selectedPage.name,
-      facebook_page_access_token: selectedPage.access_token,
-    };
-
-    const connectionPayloadWithUserId = {
-      ...connectionPayloadBase,
-      platform_user_id: platformUserId,
-    };
-
-    const isMissingPlatformUserIdColumn = (message: string | undefined) =>
-      !!message &&
-      (message.includes("platform_user_id") ||
-        message.includes("schema cache") ||
-        message.toLowerCase().includes("does not exist"));
-
-    if (existingConnection) {
-      const { error: updateError } = await supabaseAdmin
-        .from('connected_accounts')
-        .update(connectionPayloadWithUserId)
-        .eq('id', existingConnection.id);
-
-      if (updateError && isMissingPlatformUserIdColumn(updateError.message)) {
-        const { error: retryError } = await supabaseAdmin
-          .from('connected_accounts')
-          .update(connectionPayloadBase)
-          .eq('id', existingConnection.id);
-        if (retryError) {
-          throw retryError;
-        }
-      } else if (updateError) {
-        throw updateError;
-      }
-    } else {
-      const { error: insertError } = await supabaseAdmin
-        .from('connected_accounts')
-        .insert({
-          user_id: user.id,
-          platform: PLATFORMS.FACEBOOK,
-          ...connectionPayloadWithUserId,
-        });
-
-      if (insertError && isMissingPlatformUserIdColumn(insertError.message)) {
-        const { error: retryError } = await supabaseAdmin
-          .from('connected_accounts')
-          .insert({
-            user_id: user.id,
-            platform: PLATFORMS.FACEBOOK,
-            ...connectionPayloadBase,
-          });
-        if (retryError) {
-          throw retryError;
-        }
-      } else if (insertError) {
-        throw insertError;
-      }
-    }
-
     const dashboardUrl = new URL('/dashboard/accounts', appUrl);
-    dashboardUrl.searchParams.set('facebook', 'connected');
-    return NextResponse.redirect(dashboardUrl);
+    dashboardUrl.searchParams.set('facebook', 'select');
+    const response = NextResponse.redirect(dashboardUrl);
+    response.cookies.set('postinet_fb_oauth_state', '', { path: '/api/facebook', maxAge: 0 });
+    response.cookies.set('postinet_fb_pending', sealPendingFacebookAuthorization({
+      userId: user.id,
+      userAccessToken,
+      expiresAt,
+      platformUserId,
+      platformUsername,
+      createdAt: Date.now(),
+    }), {
+      httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax',
+      path: '/api/facebook', maxAge: OAUTH_COOKIE_MAX_AGE,
+    });
+    return response;
   } catch (error: any) {
     console.error('Facebook OAuth exchange error:', error);
     const dashboardUrl = new URL('/dashboard/accounts', process.env.NEXT_PUBLIC_APP_URL?.trim()?.replace(/\/$/, '') || req.nextUrl.origin);

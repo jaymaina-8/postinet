@@ -29,7 +29,7 @@ function CreateFromUrl() {
 
 function Composer({ draftId }: { draftId: string | null }) {
   const router = useRouter();
-  const { accounts, selectedAccount } = usePageScope();
+  const { accounts } = usePageScope();
   const [selectedDestinations, setSelectedDestinations] = useState<Destination[]>([]);
   const hasYouTube = selectedDestinations.some((dest) => dest.platform === PLATFORMS.YOUTUBE);
   const hasFacebook = selectedDestinations.some((dest) => dest.platform === PLATFORMS.FACEBOOK);
@@ -42,6 +42,7 @@ function Composer({ draftId }: { draftId: string | null }) {
   const [caption, setCaption] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [additionalFiles, setAdditionalFiles] = useState<File[]>([]);
+  const [thumbnailFile, setThumbnailFile] = useState<File | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [uploadedMediaUrl, setUploadedMediaUrl] = useState<string | null>(null);
@@ -146,7 +147,7 @@ function Composer({ draftId }: { draftId: string | null }) {
       throw new Error("Please log in to upload media.");
     }
 
-    const filesToUpload = [file, ...additionalFiles];
+    const filesToUpload = [file, ...additionalFiles, ...(hasYouTube && thumbnailFile ? [thumbnailFile] : [])];
     const uploaded: Array<{ url: string; type: "image" | "video" }> = [];
     for (let index = 0; index < filesToUpload.length; index += 1) {
       const selectedFile = filesToUpload[index];
@@ -190,29 +191,6 @@ function Composer({ draftId }: { draftId: string | null }) {
       setError(err.message || "Failed to upload file.");
     }
   };
-
-  useEffect(() => {
-    if (draftId || !selectedAccount) return;
-    setSelectedDestinations((prev) => {
-      const exists = prev.some(
-        (dest) =>
-          dest.platform === selectedAccount.platform &&
-          dest.accountId === selectedAccount.accountId
-      );
-      if (exists) {
-        return prev;
-      }
-      return [
-        ...prev,
-        {
-          platform: selectedAccount.platform,
-          accountId: selectedAccount.accountId,
-          name: selectedAccount.name,
-          recordId: selectedAccount.recordId,
-        },
-      ];
-    });
-  }, [selectedAccount, draftId]);
 
   const toggleDestination = (destination: Destination) => {
     setSelectedDestinations((prev) => {
@@ -266,7 +244,7 @@ function Composer({ draftId }: { draftId: string | null }) {
       scheduled_at: null,
       published_at: null,
       published_once: false,
-      media_items: destination.platform === PLATFORMS.INSTAGRAM ? mediaItems : null,
+      media_items: destination.platform === PLATFORMS.INSTAGRAM || isYouTubeDestination ? mediaItems : null,
     };
 
     const { data, error: insertError } = await supabase
@@ -413,11 +391,6 @@ function Composer({ draftId }: { draftId: string | null }) {
 
       for (const post of createdPosts) {
         if (post.platform === PLATFORMS.YOUTUBE) {
-          await supabase
-            .from("posts")
-            .update({ status: "publishing" })
-            .eq("id", post.id);
-
           const res = await fetch("/api/youtube/post", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -433,8 +406,7 @@ function Composer({ draftId }: { draftId: string | null }) {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              content: caption.trim() || null,
-              imageUrl: mediaUrl || null,
+              postId: post.id,
             }),
           });
 
@@ -447,20 +419,7 @@ function Composer({ draftId }: { draftId: string | null }) {
             throw new Error(body.error || "Failed to publish post.");
           }
 
-          const published = await res.json();
-          await supabase
-            .from("posts")
-            .update({
-              posted_at: new Date().toISOString(),
-              published_at: new Date().toISOString(),
-              platform_post_id: published.postId || null,
-              provider_post_id: published.postId || null,
-              platform: PLATFORMS.FACEBOOK,
-              platform_account_id: post.platform_account_id,
-              status: "published",
-              published_once: true,
-            })
-            .eq("id", post.id);
+          await res.json();
         } else if (post.platform === PLATFORMS.INSTAGRAM) {
           const destination = selectedDestinations.find(
             (item) => item.platform === PLATFORMS.INSTAGRAM && item.accountId === post.platform_account_id,
@@ -570,6 +529,27 @@ function Composer({ draftId }: { draftId: string | null }) {
                     <option value="unlisted">Unlisted</option>
                     <option value="private">Private</option>
                   </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-zinc-300 mb-2">Custom thumbnail (optional)</label>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png"
+                    onChange={(event) => {
+                      const next = event.target.files?.[0] || null;
+                      if (next && next.size > 2 * 1024 * 1024) {
+                        setError("YouTube thumbnails must be 2 MB or smaller.");
+                        event.target.value = "";
+                        return;
+                      }
+                      setThumbnailFile(next);
+                      setUploadedMediaUrl(null);
+                      setUploadedMediaItems([]);
+                    }}
+                    className="w-full text-sm text-zinc-400"
+                    disabled={uploading || submitting}
+                  />
+                  <p className="mt-1 text-xs text-zinc-500">JPG or PNG, up to 2 MB. The channel must allow custom thumbnails.</p>
                 </div>
               </>
             )}

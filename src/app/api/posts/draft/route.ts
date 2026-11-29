@@ -75,7 +75,7 @@ export async function PUT(request: NextRequest) {
     yt_upload_type: youtube ? (body.uploadType === "shorts" ? "shorts" : "video") : null,
     media_url: media[0]?.url ?? null,
     media_type: media[0]?.type ?? null,
-    media_items: platform === "instagram" ? media : null,
+    media_items: platform === "instagram" || platform === "youtube" ? media : null,
   };
 
   if (!editing) {

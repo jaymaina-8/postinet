@@ -13,3 +13,16 @@ test("scheduled publishing picks up due posts and skips rows rescheduled after s
   const claim = route.slice(route.indexOf("const { data: claimedPost"), route.indexOf("if (claimError)"));
   assert.match(claim, /\.eq\('scheduled_at', scheduledPost\.scheduled_at\)/);
 });
+
+test("concurrent scheduler invocations use a guarded atomic claim", () => {
+  const route = readFileSync(
+    new URL("../src/app/api/cron/publish-scheduled/route.ts", import.meta.url),
+    "utf8",
+  );
+  const claim = route.slice(route.indexOf("const { data: claimedPost"), route.indexOf("if (claimError)"));
+  assert.match(claim, /\.update\(\{ status: 'publishing'/);
+  assert.match(claim, /\.eq\('status', 'scheduled'\)/);
+  assert.match(claim, /\.eq\('published_once', false\)/);
+  assert.match(claim, /\.eq\('scheduled_at', scheduledPost\.scheduled_at\)/);
+  assert.match(claim, /\.maybeSingle\(\)/);
+});
