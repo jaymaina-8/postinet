@@ -4,11 +4,12 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import supabaseAdmin from "@/lib/supabaseAdmin";
 
 const fields = "id,platform,platform_account_id,content,title,description,visibility,yt_upload_type,media_url,media_type,media_items";
+const tiktokFields = `${fields},publishing_mode,tiktok_settings` as const;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const reply = (error: string, status: number) => NextResponse.json({ error }, { status });
 
-function draftQuery(userId: string, id: string) {
-  return supabaseAdmin.from("posts").select(fields)
+function draftQuery<Projection extends string>(userId: string, id: string, projection: Projection) {
+  return supabaseAdmin.from("posts").select(projection)
     .eq("id", id).eq("user_id", userId).eq("status", "draft")
     .eq("published_once", false).is("posted_at", null).is("scheduled_at", null)
     .is("published_at", null).is("provider_post_id", null).is("platform_post_id", null);
@@ -20,9 +21,15 @@ export async function GET(request: NextRequest) {
   if (!user) return reply("Sign in to open a draft.", 401);
   const id = request.nextUrl.searchParams.get("id") ?? "";
   if (!uuid.test(id)) return reply("Invalid draft ID.", 400);
-  const { data, error } = await draftQuery(user.id, id).maybeSingle();
+  const { data, error } = await draftQuery(user.id, id, fields).maybeSingle();
   if (error) return reply("Could not load draft.", 500);
   if (!data) return reply("Draft not found.", 404);
+  if (data.platform === "tiktok") {
+    const result = await draftQuery(user.id, id, tiktokFields).maybeSingle();
+    if (result.error) return reply("Could not load TikTok draft.", 500);
+    if (!result.data) return reply("Draft not found.", 404);
+    return NextResponse.json({ draft: result.data });
+  }
   return NextResponse.json({ draft: data });
 }
 
@@ -42,7 +49,7 @@ export async function PUT(request: NextRequest) {
   const accountColumn = platform === "facebook" ? "facebook_page_id" : "platform_account_id";
   let accountQuery = supabaseAdmin.from(accountTable).select("id")
     .eq("user_id", user.id).eq("platform", platform).eq(accountColumn, accountId);
-  if (platform === "instagram") accountQuery = accountQuery.eq("connection_status", "connected");
+  if (platform === "instagram" || platform === "tiktok") accountQuery = accountQuery.eq("connection_status", "connected");
   const { data: account, error: accountError } = await accountQuery.maybeSingle();
   if (accountError) return reply("Could not verify the destination.", 500);
   if (!account) return reply("Destination is unavailable.", 404);
@@ -67,7 +74,16 @@ export async function PUT(request: NextRequest) {
     return reply("Invalid draft text.", 400);
   }
   const youtube = platform === "youtube";
+  const tiktok = platform === "tiktok";
   if (youtube && new Set(media.map((item) => item.type)).size !== media.length) return reply("Choose one video and one thumbnail.", 400);
+  if (tiktok && (media.length > 1 || media.some((item) => item.type !== "video"))) return reply("TikTok drafts support one video.", 400);
+  const tiktokSettings = tiktok && body.tiktokSettings && typeof body.tiktokSettings === "object" ? {
+    mode: body.tiktokSettings.mode === "direct" ? "direct" : "inbox",
+    privacyLevel: typeof body.tiktokSettings.privacyLevel === "string" ? body.tiktokSettings.privacyLevel : null,
+    allowComment: Boolean(body.tiktokSettings.allowComment), allowDuet: Boolean(body.tiktokSettings.allowDuet), allowStitch: Boolean(body.tiktokSettings.allowStitch),
+    brandContent: Boolean(body.tiktokSettings.brandContent), brandOrganic: Boolean(body.tiktokSettings.brandOrganic), isAigc: Boolean(body.tiktokSettings.isAigc),
+    musicUsageConfirmed: Boolean(body.tiktokSettings.musicUsageConfirmed), consent: false,
+  } : null;
   const primary = youtube ? media.find((item) => item.type === "video") : media[0];
   const content = {
     content: youtube ? null : body.caption,
@@ -78,6 +94,7 @@ export async function PUT(request: NextRequest) {
     media_url: primary?.url ?? null,
     media_type: primary?.type ?? null,
     media_items: platform === "instagram" || platform === "youtube" ? media : null,
+    ...(tiktok ? { publishing_mode: tiktokSettings?.mode ?? null, publishing_consent_at: null, tiktok_settings: tiktokSettings } : {}),
   };
 
   if (!editing) {

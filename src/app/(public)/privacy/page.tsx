@@ -32,7 +32,7 @@ export default function PrivacyPage() {
                 <strong>Account Information:</strong> Email address, name, and other information you provide during registration
               </li>
               <li>
-                <strong>Social Media Credentials:</strong> OAuth tokens and connection data for platforms you connect (Facebook, YouTube, etc.)
+                <strong>Social Media Credentials:</strong> OAuth tokens, granted permissions, and connection data for platforms you connect (Facebook, Instagram, YouTube, and TikTok)
               </li>
               <li>
                 <strong>Content Data:</strong> Posts, schedules, templates, and other content you create through our platform
@@ -87,7 +87,7 @@ export default function PrivacyPage() {
             <ul className="ml-6 list-disc space-y-2">
               <li><strong>Facebook/Meta:</strong> We use Facebook OAuth to connect your account and publish content</li>
               <li><strong>Google/YouTube:</strong> We use Google OAuth to connect your YouTube channel</li>
-              <li><strong>Other Platforms:</strong> Additional platforms may be added in the future</li>
+              <li><strong>TikTok:</strong> We use TikTok Login Kit for profile access and the Content Posting API to post directly or deliver a draft to your TikTok inbox</li>
             </ul>
             <p className="mt-4 leading-relaxed">
               When you connect these services, we receive access tokens and basic profile information. 
@@ -165,7 +165,7 @@ export default function PrivacyPage() {
               </p>
             </div>
             <p className="mt-4 text-sm text-gray-600">
-              <strong>Last Updated:</strong> {new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })}
+              <strong>Last Updated:</strong> November 29, 2026
             </p>
           </section>
         </div>

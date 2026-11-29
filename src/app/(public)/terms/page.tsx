@@ -50,6 +50,7 @@ export default function TermsPage() {
               <li>Attempt to gain unauthorized access to any portion of the Service or any other systems or networks</li>
               <li>Use automated scripts, bots, or other automated means to access the Service without permission</li>
               <li>Publish spam, malicious content, or content that violates platform-specific terms of service</li>
+              <li>Upload content you do not own or lack permission to publish, or add prohibited promotional watermarks to TikTok content</li>
               <li>Engage in any activity that could harm, disable, or impair the Service</li>
             </ul>
             <p className="mt-4 leading-relaxed">
@@ -147,6 +148,7 @@ export default function TermsPage() {
             <ul className="ml-6 list-disc space-y-2">
               <li>Content published to third-party platforms through our Service</li>
               <li>Actions taken by third-party platforms (Facebook, YouTube, etc.)</li>
+              <li>The final publication of content delivered through TikTok&apos;s assisted inbox flow, which requires your action inside TikTok</li>
               <li>Loss of data due to user error or account deletion</li>
               <li>Service interruptions beyond our reasonable control</li>
               <li>Unauthorized access to your account due to your failure to maintain security</li>
@@ -184,7 +186,7 @@ export default function TermsPage() {
               </p>
             </div>
             <p className="mt-4 text-sm text-gray-600">
-              <strong>Last Updated:</strong> {new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })}
+              <strong>Last Updated:</strong> November 29, 2026
             </p>
           </section>
         </div>
