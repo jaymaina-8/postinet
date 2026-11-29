@@ -143,8 +143,8 @@ export default function PrivacyPage() {
             </ul>
             <p className="mt-4 leading-relaxed">
               To exercise these rights, please contact us at{" "}
-              <a href="mailto:support@yourdomain.com" className="text-blue-600 hover:underline">
-                support@yourdomain.com
+              <a href="mailto:hello@blackpoolindustry.com" className="text-blue-600 hover:underline">
+                hello@blackpoolindustry.com
               </a>
               . We will respond to your request within a reasonable timeframe.
             </p>
@@ -159,8 +159,8 @@ export default function PrivacyPage() {
               <p className="font-semibold text-gray-900">Postinet Support</p>
               <p className="text-gray-700">
                 Email:{" "}
-                <a href="mailto:support@yourdomain.com" className="text-blue-600 hover:underline">
-                  support@yourdomain.com
+                <a href="mailto:hello@blackpoolindustry.com" className="text-blue-600 hover:underline">
+                  hello@blackpoolindustry.com
                 </a>
               </p>
             </div>
