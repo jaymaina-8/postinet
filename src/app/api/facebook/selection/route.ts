@@ -4,6 +4,7 @@ import { getFacebookPages } from "@/lib/facebook/oauth";
 import { openPendingFacebookAuthorization } from "@/lib/oauth/flow";
 import { PLATFORMS } from "@/lib/platforms";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { upsertProviderCredential } from "@/lib/provider-credentials";
 
 async function getPending(request: NextRequest) {
   const supabase = await createSupabaseServerClient();
@@ -77,8 +78,8 @@ export async function POST(request: NextRequest) {
         updated_at: new Date().toISOString(),
       };
       const result = existing
-        ? await supabaseAdmin.from("connected_accounts").update(payload).eq("id", existing.id)
-        : await supabaseAdmin.from("connected_accounts").insert(payload);
+        ? await supabaseAdmin.from("connected_accounts").update(payload).eq("id", existing.id).select("id").single()
+        : await supabaseAdmin.from("connected_accounts").insert(payload).select("id").single();
       if (result.error) {
         if (result.error.message.includes("connected_accounts_user_platform_idx")) {
           return NextResponse.json({
@@ -88,6 +89,14 @@ export async function POST(request: NextRequest) {
         }
         throw result.error;
       }
+      await upsertProviderCredential({
+        userId: pending.userId,
+        platform: "facebook",
+        accountKind: "connected_account",
+        accountRecordId: result.data.id,
+        accessToken: page.access_token,
+        expiresAt: pending.expiresAt ? new Date(pending.expiresAt).toISOString() : null,
+      });
     }
 
     const response = NextResponse.json({ success: true, connected: selectedPages.length });

@@ -5,6 +5,7 @@ import { validateYouTubeEnv } from '@/lib/youtube/oauth';
 import { fetchYouTubeChannel } from '@/lib/youtube/client';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { isValidOAuthState } from '@/lib/oauth/flow';
+import { getProviderCredential, upsertProviderCredential } from '@/lib/provider-credentials';
 
 /**
  * GET: Handle YouTube OAuth callback
@@ -137,13 +138,25 @@ export async function GET(req: NextRequest) {
 
     const { data: existingAccount } = await supabaseAdmin
       .from('platform_accounts')
-      .select('id, refresh_token')
+      .select('id')
       .eq('user_id', user.id)
       .eq('platform', PLATFORMS.YOUTUBE)
       .eq('platform_account_id', channelInfo.id)
       .maybeSingle();
 
-    const refreshToken = tokenResponseData.refresh_token || existingAccount?.refresh_token;
+    let storedRefreshToken: string | null = null;
+    if (existingAccount) {
+      try {
+        storedRefreshToken = (await getProviderCredential({
+          userId: user.id,
+          platform: 'youtube',
+          destinationId: channelInfo.id,
+        })).refreshToken;
+      } catch {
+        storedRefreshToken = null;
+      }
+    }
+    const refreshToken = tokenResponseData.refresh_token || storedRefreshToken;
     if (!refreshToken) {
       throw new Error('Missing YouTube refresh token. Please re-authorize and grant consent.');
     }
@@ -161,6 +174,7 @@ export async function GET(req: NextRequest) {
       last_validated_at: new Date().toISOString(),
     };
 
+    let accountRecordId: string;
     if (existingAccount) {
       const { error: updateError } = await supabaseAdmin
         .from('platform_accounts')
@@ -169,14 +183,29 @@ export async function GET(req: NextRequest) {
       if (updateError) {
         throw updateError;
       }
+      accountRecordId = existingAccount.id;
     } else {
-      const { error: insertError } = await supabaseAdmin
+      const { data: insertedAccount, error: insertError } = await supabaseAdmin
         .from('platform_accounts')
-        .insert(payload);
-      if (insertError) {
+        .insert(payload)
+        .select('id')
+        .single();
+      if (insertError || !insertedAccount) {
         throw insertError;
       }
+      accountRecordId = insertedAccount.id;
     }
+
+    await upsertProviderCredential({
+      userId: user.id,
+      platform: 'youtube',
+      accountKind: 'platform_account',
+      accountRecordId,
+      accessToken: tokenResponseData.access_token,
+      refreshToken,
+      tokenType: 'Bearer',
+      expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
+    });
 
     // Redirect to accounts page with success parameter
     const dashboardUrl = new URL('/dashboard/accounts', appUrl);

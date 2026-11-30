@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/supabaseAdmin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getTikTokCredential } from "@/lib/tiktok/account";
+import { deleteProviderCredential } from "@/lib/provider-credentials";
 import { getTikTokUser } from "@/lib/tiktok/client";
 
 async function user() { const client = await createSupabaseServerClient(); return (await client.auth.getUser()).data.user; }
@@ -15,7 +16,7 @@ export async function GET(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   const owner = await user(); if (!owner) return NextResponse.json({ error: "Unauthorized" }, { status: 401 }); const id = request.nextUrl.searchParams.get("accountId"); if (!id) return NextResponse.json({ error: "accountId is required" }, { status: 400 });
   const { data: account } = await supabaseAdmin.from("platform_accounts").select("id").eq("id", id).eq("user_id", owner.id).eq("platform", "tiktok").maybeSingle(); if (!account) return NextResponse.json({ error: "Account not found" }, { status: 404 });
-  await supabaseAdmin.from("platform_account_credentials").delete().eq("platform_account_id", id).eq("user_id", owner.id);
+  await deleteProviderCredential({ userId: owner.id, platform: "tiktok", accountKind: "platform_account", accountRecordId: id });
   await supabaseAdmin.from("platform_accounts").update({ connection_status: "disconnected", disconnected_at: new Date().toISOString(), token_expires_at: null, granted_scopes: [], publishing_capabilities: {} }).eq("id", id).eq("user_id", owner.id);
   return NextResponse.json({ disconnected: true });
 }

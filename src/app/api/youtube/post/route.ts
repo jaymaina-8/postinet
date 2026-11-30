@@ -11,6 +11,7 @@ import { YouTubeUploadUncertain, uploadYouTubeVideo } from "@/lib/youtube/upload
  */
 import { youtubeVideoId } from "@/lib/youtube/post-state";
 import { publishingUnavailable } from "@/lib/publishing-policy";
+import { getProviderCredential, rotateProviderCredential } from "@/lib/provider-credentials";
 
 export async function POST(req: NextRequest) {
   const unavailable = publishingUnavailable();
@@ -64,15 +65,17 @@ export async function POST(req: NextRequest) {
 
     const { data: account, error: accountError } = await supabaseAdmin
       .from("platform_accounts")
-      .select("id, refresh_token")
+      .select("id, platform_account_id")
       .eq("user_id", user.id)
       .eq("platform", PLATFORMS.YOUTUBE)
       .eq("platform_account_id", post.platform_account_id)
       .maybeSingle();
 
-    if (accountError || !account?.refresh_token) {
+    if (accountError || !account) {
       return NextResponse.json({ error: "YouTube account not connected" }, { status: 400 });
     }
+    const credential = await getProviderCredential({ userId: user.id, platform: "youtube", destinationId: account.platform_account_id });
+    if (!credential.refreshToken) return NextResponse.json({ error: "YouTube account not connected" }, { status: 400 });
 
     const { data: claimed, error: claimError } = await supabaseAdmin
       .from("posts")
@@ -91,7 +94,7 @@ export async function POST(req: NextRequest) {
     }
     claim = { postId, userId: user.id };
 
-    const { accessToken, expiresIn } = await refreshYouTubeAccessToken(account.refresh_token);
+    const { accessToken, expiresIn } = await refreshYouTubeAccessToken(credential.refreshToken);
     const tokenExpiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
 
     await supabaseAdmin
@@ -99,6 +102,10 @@ export async function POST(req: NextRequest) {
       .update({ access_token: accessToken, token_expires_at: tokenExpiresAt })
       .eq("id", account.id)
       .eq("user_id", user.id);
+    await rotateProviderCredential({
+      userId: user.id, platform: "youtube", accountKind: "platform_account", accountRecordId: account.id,
+      accessToken, refreshToken: credential.refreshToken, tokenType: "Bearer", expiresAt: tokenExpiresAt,
+    });
 
     const uploadResult = await uploadYouTubeVideo({
       accessToken,

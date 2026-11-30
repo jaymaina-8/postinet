@@ -5,6 +5,7 @@ import { publishInstagramPost } from "@/lib/instagram/publish";
 import { InstagramMediaInput } from "@/lib/instagram/validation";
 import { publishingUnavailable } from "@/lib/publishing-policy";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { getProviderCredential } from "@/lib/provider-credentials";
 
 export async function POST(request: NextRequest) {
   const unavailable = publishingUnavailable();
@@ -31,11 +32,10 @@ export async function POST(request: NextRequest) {
   if (!account || account.connection_status !== "connected") {
     return NextResponse.json({ error: "Instagram account is unavailable" }, { status: 403 });
   }
-  const { data: credential } = await supabaseAdmin
-    .from("platform_account_credentials")
-    .select("access_token")
-    .eq("platform_account_id", account.id).eq("user_id", user.id).maybeSingle();
-  if (!credential?.access_token) {
+  let credential;
+  try {
+    credential = await getProviderCredential({ userId: user.id, platform: "instagram", destinationId: account.platform_account_id });
+  } catch {
     return NextResponse.json({ error: "Instagram account must be reconnected" }, { status: 409 });
   }
 
@@ -51,7 +51,7 @@ export async function POST(request: NextRequest) {
   try {
     const receipt = await publishInstagramPost({
       accountId: account.platform_account_id,
-      accessToken: credential.access_token,
+      accessToken: credential.accessToken,
       caption: body.caption || "",
       media: body.media,
     });

@@ -5,6 +5,7 @@ import { getInstagramConfig } from "@/lib/instagram/config";
 import { validateInstagramOAuthState } from "@/lib/instagram/oauth-state";
 import { INSTAGRAM_OAUTH_COOKIE, instagramOAuthCookieOptions } from "@/lib/instagram/oauth-cookie";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { upsertProviderCredential } from "@/lib/provider-credentials";
 
 export const runtime = "nodejs";
 
@@ -78,22 +79,15 @@ export async function GET(request: NextRequest) {
         .single();
       if (accountError || !platformAccount) throw accountError || new Error("Account storage failed");
 
-      const { error: credentialError } = await supabaseAdmin
-        .from("platform_account_credentials")
-        .upsert(
-          {
-            platform_account_id: platformAccount.id,
-            user_id: user.id,
-            platform: "instagram",
-            access_token: token.access_token,
-            token_type: token.token_type || "SYSTEM_USER",
-            expires_at: token.expires_in
-              ? new Date(Date.now() + token.expires_in * 1000).toISOString()
-              : null,
-          },
-          { onConflict: "platform_account_id" },
-        );
-      if (credentialError) throw credentialError;
+      await upsertProviderCredential({
+        userId: user.id,
+        platform: "instagram",
+        accountKind: "platform_account",
+        accountRecordId: platformAccount.id,
+        accessToken: token.access_token,
+        tokenType: token.token_type || "SYSTEM_USER",
+        expiresAt: token.expires_in ? new Date(Date.now() + token.expires_in * 1000).toISOString() : null,
+      });
     }
 
     return dashboardRedirect(request, "instagram", "connected");

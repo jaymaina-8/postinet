@@ -11,6 +11,7 @@ import { publishInstagramPost } from '@/lib/instagram/publish';
 import { deliverTikTokPost } from '@/lib/tiktok/delivery';
 import { reconcileTikTokPost } from '@/lib/tiktok/reconcile';
 import { tikTokDirectPostEnabled, tikTokUploadEnabled } from '@/lib/tiktok/config';
+import { getProviderCredential, rotateProviderCredential } from '@/lib/provider-credentials';
 
 /**
  * Cron is stateless; scheduling is database-driven.
@@ -205,7 +206,7 @@ export async function POST(request: Request) {
 
         const { data: connection, error: connectionError } = await supabaseAdmin
           .from('connected_accounts')
-          .select('facebook_page_access_token, expires_at')
+          .select('id')
           .eq('user_id', scheduledPost.user_id)
           .eq('platform', PLATFORMS.FACEBOOK)
           .eq('facebook_page_id', pageId)
@@ -227,7 +228,16 @@ export async function POST(request: Request) {
           continue;
         }
 
-        if (connection.expires_at && connection.expires_at < Date.now()) {
+        let credential;
+        try {
+          credential = await getProviderCredential({ userId: scheduledPost.user_id, platform: 'facebook', destinationId: pageId });
+        } catch {
+          await supabaseAdmin.from('posts').update({ status: 'failed', error_message: 'Facebook Page must be reconnected', updated_at: processedAt }).eq('id', scheduledPost.id).eq('user_id', scheduledPost.user_id);
+          fbFailedCount += 1;
+          continue;
+        }
+
+        if (credential.expiresAt && new Date(credential.expiresAt).getTime() < Date.now()) {
           const { error: updateError } = await supabaseAdmin
             .from('posts')
             .update({
@@ -249,7 +259,7 @@ export async function POST(request: Request) {
         try {
           const postResult = await postToFacebook({
             pageId,
-            pageAccessToken: connection.facebook_page_access_token,
+            pageAccessToken: credential.accessToken,
             message,
             imageUrl,
           });
@@ -300,16 +310,13 @@ export async function POST(request: Request) {
           .eq('platform', PLATFORMS.INSTAGRAM)
           .eq('platform_account_id', scheduledPost.platform_account_id || '')
           .maybeSingle();
-        const { data: credential } = account
-          ? await supabaseAdmin
-              .from('platform_account_credentials')
-              .select('access_token')
-              .eq('platform_account_id', account.id)
-              .eq('user_id', scheduledPost.user_id)
-              .maybeSingle()
-          : { data: null };
+        let credential = null;
+        if (account && account.connection_status === 'connected') {
+          try { credential = await getProviderCredential({ userId: scheduledPost.user_id, platform: 'instagram', destinationId: account.platform_account_id }); }
+          catch { credential = null; }
+        }
 
-        if (!account || account.connection_status !== 'connected' || !credential?.access_token) {
+        if (!account || account.connection_status !== 'connected' || !credential?.accessToken) {
           await supabaseAdmin.from('posts').update({
             status: 'failed',
             provider_status: 'reconnect_required',
@@ -328,7 +335,7 @@ export async function POST(request: Request) {
         try {
           const receipt = await publishInstagramPost({
             accountId: account.platform_account_id,
-            accessToken: credential.access_token,
+            accessToken: credential.accessToken,
             caption: scheduledPost.content || '',
             media: storedMedia,
           });
@@ -410,13 +417,19 @@ export async function POST(request: Request) {
 
       const { data: account, error: accountError } = await supabaseAdmin
         .from('platform_accounts')
-        .select('id, refresh_token')
+        .select('id, platform_account_id')
         .eq('user_id', scheduledPost.user_id)
         .eq('platform', PLATFORMS.YOUTUBE)
         .eq('platform_account_id', scheduledPost.platform_account_id)
         .single();
 
-      if (accountError || !account?.refresh_token) {
+      let youtubeCredential = null;
+      if (!accountError && account) {
+        try { youtubeCredential = await getProviderCredential({ userId: scheduledPost.user_id, platform: 'youtube', destinationId: account.platform_account_id }); }
+        catch { youtubeCredential = null; }
+      }
+
+      if (accountError || !account || !youtubeCredential?.refreshToken) {
         const { error: updateError } = await supabaseAdmin
           .from('posts')
           .update({
@@ -434,13 +447,17 @@ export async function POST(request: Request) {
 
       let youtubeAccepted = false;
       try {
-        const { accessToken, expiresIn } = await refreshYouTubeAccessToken(account.refresh_token);
+        const { accessToken, expiresIn } = await refreshYouTubeAccessToken(youtubeCredential.refreshToken);
         const tokenExpiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
 
         await supabaseAdmin
           .from('platform_accounts')
           .update({ access_token: accessToken, token_expires_at: tokenExpiresAt })
           .eq('id', account.id);
+        await rotateProviderCredential({
+          userId: scheduledPost.user_id, platform: 'youtube', accountKind: 'platform_account', accountRecordId: account.id,
+          accessToken, refreshToken: youtubeCredential.refreshToken, tokenType: 'Bearer', expiresAt: tokenExpiresAt,
+        });
 
         if (!scheduledPost.media_url) {
           throw new Error('Missing video for YouTube publish');

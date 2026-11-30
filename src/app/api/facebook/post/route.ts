@@ -4,6 +4,7 @@ import { PLATFORMS } from "@/lib/platforms";
 import { FacebookProviderError, postToFacebook } from "@/lib/facebook/postToFacebook";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { publishingUnavailable } from "@/lib/publishing-policy";
+import { getProviderCredential } from "@/lib/provider-credentials";
 
 export async function POST(req: NextRequest) {
   const unavailable = publishingUnavailable();
@@ -37,15 +38,16 @@ export async function POST(req: NextRequest) {
     claimedPostId = post.id;
 
     const { data: connection } = await supabaseAdmin.from("connected_accounts")
-      .select("facebook_page_id,facebook_page_name,facebook_page_access_token,expires_at")
+      .select("facebook_page_id,facebook_page_name")
       .eq("user_id", user.id).eq("platform", PLATFORMS.FACEBOOK)
       .eq("facebook_page_id", post.platform_account_id).maybeSingle();
-    if (!connection?.facebook_page_access_token) throw new Error("Facebook Page is not connected");
-    if (connection.expires_at && connection.expires_at < Date.now()) throw new Error("Facebook access token has expired. Please reconnect.");
+    if (!connection) throw new Error("Facebook Page is not connected");
+    const credential = await getProviderCredential({ userId: user.id, platform: "facebook", destinationId: post.platform_account_id });
+    if (credential.expiresAt && new Date(credential.expiresAt).getTime() < Date.now()) throw new Error("Facebook access token has expired. Please reconnect.");
 
     const receipt = await postToFacebook({
       pageId: connection.facebook_page_id,
-      pageAccessToken: connection.facebook_page_access_token,
+      pageAccessToken: credential.accessToken,
       message: post.content || "",
       imageUrl: post.media_url || undefined,
     });

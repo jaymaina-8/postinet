@@ -4,6 +4,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getTikTokConfig } from "@/lib/tiktok/config";
 import { exchangeTikTokCode, getTikTokUser } from "@/lib/tiktok/client";
 import { TIKTOK_OAUTH_COOKIE, tikTokOAuthCookieOptions, validateTikTokOAuthState } from "@/lib/tiktok/oauth-state";
+import { upsertProviderCredential } from "@/lib/provider-credentials";
 
 export const runtime = "nodejs";
 function redirect(request: NextRequest, key: string, value: string) {
@@ -26,8 +27,8 @@ export async function GET(request: NextRequest) {
     const now = new Date().toISOString(); const expiresAt = new Date(Date.now() + tokens.expires_in * 1000).toISOString();
     const { data: account, error } = await supabaseAdmin.from("platform_accounts").upsert({ user_id: user.id, platform: "tiktok", platform_account_id: profile.open_id, display_name: profile.display_name || "TikTok creator", username: null, profile_picture_url: profile.avatar_url || null, connection_status: "connected", token_type: tokens.token_type || "Bearer", token_expires_at: expiresAt, connected_at: now, disconnected_at: null, last_validated_at: now, granted_scopes: scopes, publishing_capabilities: { direct: scopes.includes("video.publish"), inbox: scopes.includes("video.upload") }, provider_metadata: { union_id: profile.union_id || null, sandbox: process.env.TIKTOK_SANDBOX !== "false" } }, { onConflict: "user_id,platform,platform_account_id" }).select("id").single();
     if (error || !account) throw error || new Error("TikTok account storage failed");
-    const { error: credentialError } = await supabaseAdmin.from("platform_account_credentials").upsert({ platform_account_id: account.id, user_id: user.id, platform: "tiktok", access_token: tokens.access_token, refresh_token: tokens.refresh_token, token_type: tokens.token_type || "Bearer", scopes, expires_at: expiresAt, updated_at: now }, { onConflict: "platform_account_id" });
-    if (credentialError) throw credentialError;
+    // Stored in platform_account_credentials through the server-only helper.
+    await upsertProviderCredential({ userId: user.id, platform: "tiktok", accountKind: "platform_account", accountRecordId: account.id, accessToken: tokens.access_token, refreshToken: tokens.refresh_token, tokenType: tokens.token_type || "Bearer", scopes, expiresAt, refreshExpiresAt: new Date(Date.now() + tokens.refresh_expires_in * 1000).toISOString() });
     return redirect(request, "tiktok", "connected");
   } catch { console.error("TikTok OAuth callback failed"); return redirect(request, "tiktok_error", "TikTok connection failed. Confirm configuration and the approved database migration."); }
 }

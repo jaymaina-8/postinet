@@ -43,6 +43,7 @@ export async function GET(req: NextRequest) {
 // POST: Schedule a new post
 import { publishingUnavailable } from "@/lib/publishing-policy";
 import { tikTokDirectPostEnabled, tikTokUploadEnabled } from '@/lib/tiktok/config';
+import { getProviderCredential } from '@/lib/provider-credentials';
 
 export async function POST(req: NextRequest) {
   const unavailable = publishingUnavailable();
@@ -113,7 +114,7 @@ export async function POST(req: NextRequest) {
     if (platform === PLATFORMS.FACEBOOK) {
       const { data: connection, error: connectionError } = await supabaseAdmin
         .from('connected_accounts')
-        .select('facebook_page_id, facebook_page_access_token, expires_at')
+        .select('facebook_page_id')
         .eq('user_id', user.id)
         .eq('platform', PLATFORMS.FACEBOOK)
         .eq('facebook_page_id', platformAccountId || '')
@@ -126,14 +127,8 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      if (!connection.facebook_page_id || !connection.facebook_page_access_token) {
-        return NextResponse.json(
-          { error: 'Facebook Page token missing. Please reconnect your account.' },
-          { status: 400 }
-        );
-      }
-
-      if (connection.expires_at && connection.expires_at < Date.now()) {
+      const credential = await getProviderCredential({ userId: user.id, platform: 'facebook', destinationId: connection.facebook_page_id });
+      if (credential.expiresAt && new Date(credential.expiresAt).getTime() < Date.now()) {
         return NextResponse.json(
           { error: 'Facebook access token expired. Please reconnect your account.' },
           { status: 400 }
@@ -144,18 +139,21 @@ export async function POST(req: NextRequest) {
     } else if (platform === PLATFORMS.YOUTUBE) {
       const { data: account, error: accountError } = await supabaseAdmin
         .from('platform_accounts')
-        .select('platform_account_id, refresh_token')
+        .select('platform_account_id')
         .eq('user_id', user.id)
         .eq('platform', PLATFORMS.YOUTUBE)
         .eq('platform_account_id', platformAccountId || '')
         .maybeSingle();
 
-      if (accountError || !account?.refresh_token) {
+      if (accountError || !account) {
         return NextResponse.json(
           { error: 'YouTube channel connection required to schedule posts' },
           { status: 400 }
         );
       }
+
+      const credential = await getProviderCredential({ userId: user.id, platform: 'youtube', destinationId: account.platform_account_id });
+      if (!credential.refreshToken) return NextResponse.json({ error: 'YouTube channel must be reconnected before scheduling' }, { status: 400 });
 
       platformAccountId = account.platform_account_id;
     } else if (platform === PLATFORMS.INSTAGRAM) {
@@ -174,13 +172,9 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const { data: credential } = await supabaseAdmin
-        .from('platform_account_credentials')
-        .select('platform_account_id')
-        .eq('platform_account_id', account.id)
-        .eq('user_id', user.id)
-        .maybeSingle();
-      if (!credential) {
+      try {
+        await getProviderCredential({ userId: user.id, platform: 'instagram', destinationId: account.platform_account_id });
+      } catch {
         return NextResponse.json(
           { error: 'Instagram account must be reconnected before scheduling' },
           { status: 400 }
@@ -193,13 +187,14 @@ export async function POST(req: NextRequest) {
         .select('id,platform_account_id,connection_status,granted_scopes').eq('user_id', user.id).eq('platform', PLATFORMS.TIKTOK)
         .eq('platform_account_id', platformAccountId || '').maybeSingle();
       if (accountError || !account || account.connection_status !== 'connected') return NextResponse.json({ error: 'Connected TikTok account required to schedule delivery' }, { status: 400 });
-      const { data: credential } = await supabaseAdmin.from('platform_account_credentials').select('platform_account_id').eq('platform_account_id', account.id).eq('user_id', user.id).eq('platform', PLATFORMS.TIKTOK).maybeSingle();
-      if (!credential) return NextResponse.json({ error: 'TikTok account must be reconnected before scheduling' }, { status: 400 });
+      let credential;
+      try { credential = await getProviderCredential({ userId: user.id, platform: 'tiktok', destinationId: account.platform_account_id }); }
+      catch { return NextResponse.json({ error: 'TikTok account must be reconnected before scheduling' }, { status: 400 }); }
       const { data: settings } = await supabaseAdmin.from('posts').select('publishing_mode,publishing_consent_at,tiktok_settings').eq('id', postId).eq('user_id', user.id).maybeSingle();
       const requiredScope = settings?.publishing_mode === 'direct' ? 'video.publish' : 'video.upload';
       if (settings?.publishing_mode === 'direct' ? !tikTokDirectPostEnabled() : !tikTokUploadEnabled()) return NextResponse.json({ error: settings?.publishing_mode === 'direct' ? 'TikTok Direct Post is disabled' : 'Send to TikTok is disabled' }, { status: 503 });
       if (!settings?.publishing_consent_at || settings?.tiktok_settings?.consent !== true) return NextResponse.json({ error: 'Explicit TikTok delivery consent is required before scheduling' }, { status: 400 });
-      if (!account.granted_scopes?.includes(requiredScope)) return NextResponse.json({ error: `Reconnect TikTok and grant ${requiredScope}` }, { status: 400 });
+      if (!(credential.scopes.length ? credential.scopes : account.granted_scopes || []).includes(requiredScope)) return NextResponse.json({ error: `Reconnect TikTok and grant ${requiredScope}` }, { status: 400 });
       platformAccountId = account.platform_account_id;
     }
 

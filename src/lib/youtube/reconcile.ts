@@ -3,6 +3,7 @@ import { fetchYouTubeVideoStatus, refreshYouTubeAccessToken } from "./client";
 import { setYouTubeThumbnail } from "./upload";
 import { selectedThumbnail, youtubeOutcome, youtubeVideoId } from "./post-state";
 import { publishingAllowed } from "@/lib/publishing-policy";
+import { getProviderCredential, rotateProviderCredential } from "../provider-credentials.ts";
 
 export const reconciliationFields = "id,user_id,platform,platform_account_id,status,updated_at,yt_last_checked_at,youtube_video_id,provider_post_id,platform_post_id,provider_receipt,media_items,published_at,posted_at,yt_upload_type";
 
@@ -32,19 +33,25 @@ export async function reconcileYouTube(post: any, options: { retry?: boolean; re
   }
   try {
     const { data: account, error } = await db.from("platform_accounts")
-      .select("id,access_token,refresh_token,token_expires_at")
+      .select("id,platform_account_id,token_expires_at")
       .eq("user_id", post.user_id).eq("platform", "youtube")
       .eq("platform_account_id", post.platform_account_id).maybeSingle();
     if (error || !account) throw new Error("Reconnect the destination YouTube channel.");
-    let token = account.access_token;
+    const credential = await getProviderCredential({ userId: post.user_id, platform: "youtube", destinationId: account.platform_account_id });
+    let token = credential.accessToken;
     async function refresh() {
-      if (!account.refresh_token) throw new Error("Reconnect the destination YouTube channel.");
-      const refreshed = await refreshYouTubeAccessToken(account.refresh_token);
+      if (!credential.refreshToken) throw new Error("Reconnect the destination YouTube channel.");
+      const refreshed = await refreshYouTubeAccessToken(credential.refreshToken);
       token = refreshed.accessToken;
+      const expiresAt = new Date(Date.now() + refreshed.expiresIn * 1000).toISOString();
       await db.from("platform_accounts").update({
-        access_token: token, token_expires_at: new Date(Date.now() + refreshed.expiresIn * 1000).toISOString(),
+        access_token: token, token_expires_at: expiresAt,
       }).eq("id", account.id).eq("user_id", post.user_id).eq("platform", "youtube")
-        .eq("refresh_token", account.refresh_token);
+        .eq("platform_account_id", post.platform_account_id);
+      await rotateProviderCredential({
+        userId: post.user_id, platform: "youtube", accountKind: "platform_account", accountRecordId: account.id,
+        accessToken: token, refreshToken: credential.refreshToken, tokenType: "Bearer", expiresAt,
+      });
     }
     if (!token || !(Date.parse(account.token_expires_at) > Date.now() + 30_000)) await refresh();
     let refreshedUnauthorized = false;

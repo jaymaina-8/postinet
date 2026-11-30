@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/supabaseAdmin";
 import { instagramGraphRequest, InstagramProviderError } from "@/lib/instagram/client";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { deleteProviderCredential, getProviderCredential } from "@/lib/provider-credentials";
 
 async function getUser() {
   const supabase = await createSupabaseServerClient();
@@ -23,15 +24,14 @@ export async function GET(request: NextRequest) {
 
   if (request.nextUrl.searchParams.get("validate") === "1") {
     for (const account of data || []) {
-      const { data: credential } = await supabaseAdmin
-        .from("platform_account_credentials")
-        .select("access_token")
-        .eq("platform_account_id", account.id)
-        .eq("user_id", user.id)
-        .maybeSingle();
-      if (!credential?.access_token) continue;
+      let credential;
       try {
-        await instagramGraphRequest(`/${account.platform_account_id}`, credential.access_token, {
+        credential = await getProviderCredential({ userId: user.id, platform: "instagram", destinationId: account.platform_account_id });
+      } catch {
+        continue;
+      }
+      try {
+        await instagramGraphRequest(`/${account.platform_account_id}`, credential.accessToken, {
           params: { fields: "id,username" },
         });
         account.connection_status = "connected";
@@ -69,8 +69,7 @@ export async function DELETE(request: NextRequest) {
     .maybeSingle();
   if (!account) return NextResponse.json({ error: "Account not found" }, { status: 404 });
 
-  await supabaseAdmin.from("platform_account_credentials").delete()
-    .eq("platform_account_id", account.id).eq("user_id", user.id);
+  await deleteProviderCredential({ userId: user.id, platform: "instagram", accountKind: "platform_account", accountRecordId: account.id });
   const { error } = await supabaseAdmin.from("platform_accounts").update({
     connection_status: "disconnected",
     disconnected_at: new Date().toISOString(),
