@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { boundedBody } from "@/lib/api-limits";
 
 const ALLOWED_PLATFORMS = ["youtube", "instagram", "facebook", "tiktok"] as const;
 const TESTING_VALUE = "testing" as const;
@@ -45,7 +46,7 @@ export async function GET() {
     .maybeSingle();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: "The request could not be completed." }, { status: 500 });
   }
 
   const row = (data ?? {}) as Partial<OnboardingRow> & { onboarded?: boolean | null };
@@ -74,9 +75,13 @@ export async function POST(req: Request) {
 
   let body: unknown;
   try {
-    body = await req.json();
-  } catch {
+    body = JSON.parse(new TextDecoder().decode(await boundedBody(req, 8192)));
+  } catch (error) {
+    if (error instanceof RangeError) return NextResponse.json({ error: "request_too_large" }, { status: 413 });
     return NextResponse.json({ error: "invalid_json" }, { status: 400 });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "invalid_payload" }, { status: 400 });
   }
 
   const payload = body as {
@@ -140,15 +145,9 @@ export async function POST(req: Request) {
     onboarded: true,
   };
 
-  // Required: print once when saved (server log)
-  console.log("onboarding payload saved", {
-    user_id: user.id,
-    ...write,
-  });
-
   const { error } = await supabase.from("user_profile").upsert(write);
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: "The request could not be completed." }, { status: 500 });
   }
 
   return NextResponse.json({ ok: true });

@@ -1,538 +1,321 @@
-import { NextResponse } from 'next/server';
-import crypto from 'crypto';
+import { after, NextResponse } from 'next/server';
+import { timingSafeEqual } from 'node:crypto';
 import supabaseAdmin from '@/lib/supabaseAdmin';
-import { PLATFORMS } from '@/lib/platforms';
-import { FacebookProviderError, postToFacebook } from '@/lib/facebook/postToFacebook';
-import { refreshYouTubeAccessToken } from '@/lib/youtube/client';
-import { YouTubeUploadUncertain, uploadYouTubeVideo } from '@/lib/youtube/upload';
+import { FacebookProviderError, facebookPublicationReceipt, postToFacebook } from '@/lib/facebook/postToFacebook';
+import { refreshYouTubeAccessToken, YouTubeRefreshError } from '@/lib/youtube/client';
+import { YouTubeUploadRejected, YouTubeUploadUncertain, uploadYouTubeVideo } from '@/lib/youtube/upload';
 import { reconcileYouTube, reconciliationFields } from '@/lib/youtube/reconcile';
 import { InstagramProviderError } from '@/lib/instagram/client';
-import { publishInstagramPost } from '@/lib/instagram/publish';
+import { instagramFailureMessage, InstagramPublicationUncertain, instagramPublicationReceipt, publishInstagramPost } from '@/lib/instagram/publish';
+import { publishingFailure, savePublishingAttempt } from '@/lib/publishing-attempt';
+import { metaPublicationFields, reconcileMetaPublication } from '@/lib/meta-publication';
 import { deliverTikTokPost } from '@/lib/tiktok/delivery';
-import { reconcileTikTokPost } from '@/lib/tiktok/reconcile';
+import { reconcileTikTokPost, tikTokReconciliationFields } from '@/lib/tiktok/reconcile';
 import { tikTokDirectPostEnabled, tikTokUploadEnabled } from '@/lib/tiktok/config';
-import { getProviderCredential, rotateProviderCredential } from '@/lib/provider-credentials';
+import { getProviderCredential, updateOwnedYouTubeCredential } from '@/lib/provider-credentials';
+import { publishingUnavailable } from '@/lib/publishing-policy';
+import { ownedMediaUrl } from '@/lib/owned-media';
 
-/**
- * Cron is stateless; scheduling is database-driven.
- * Exactly-once is enforced via atomic claim + terminal states.
- * This endpoint is safe to run repeatedly.
- */
-function isAuthorized(request: Request) {
-  const authHeader = request.headers.get('Authorization');
-  const secret = process.env.CRON_SECRET;
-  return Boolean(secret && authHeader === `Bearer ${secret}`);
+const batchSize = 8;
+const runBudgetMs = 240_000;
+const recoveryAgeMs = 10 * 60_000;
+const dbTimeout = () => AbortSignal.timeout(8_000);
+const allowance = { facebook: 45_000, instagram: 75_000, youtube: 140_000, tiktok: 215_000 };
+type Platform = keyof typeof allowance;
+type ScheduledPost = Parameters<typeof deliverTikTokPost>[0] & {
+  platform: Platform; scheduled_at: string; updated_at: string | null;
+  media_type: string | null; media_items: Parameters<typeof publishInstagramPost>[0]['media'] | null;
+  title: string | null; description: string | null; visibility: string | null;
+};
+type Outcome = { state: 'published' | 'processing' | 'failed' | 'uncertain'; rateLimited?: boolean };
+
+function isAuthorized(request: Request, secret: string) {
+  const received = Buffer.from(request.headers.get('Authorization') || '');
+  const expected = Buffer.from(`Bearer ${secret}`);
+  return received.length === expected.length && timingSafeEqual(received, expected);
 }
 
-function getMediaKind(mediaUrl?: string | null) {
-  if (!mediaUrl) {
-    return 'none';
-  }
-  const lower = mediaUrl.toLowerCase();
-  if (lower.match(/\.(mp4|mov|webm|mkv|avi|m4v)(\?|#|$)/)) {
-    return 'video';
-  }
-  if (lower.match(/\.(jpg|jpeg|png|gif|webp)(\?|#|$)/)) {
-    return 'image';
-  }
-  return 'unknown';
+async function reconcileAccepted() {
+  const cutoff = new Date(Date.now() - 60_000).toISOString();
+  const meta = async (platform: 'facebook' | 'instagram') => {
+    const { data, error } = await supabaseAdmin.from('posts').select(metaPublicationFields)
+      .eq('platform', platform).eq('status', 'publishing')
+      .not(platform === 'facebook' ? 'provider_post_id' : 'provider_container_id', 'is', null)
+      .or('provider_last_checked_at.is.null,provider_last_checked_at.lt.' + cutoff)
+      .order('provider_last_checked_at', { ascending: true, nullsFirst: true }).order('id').limit(1).abortSignal(dbTimeout());
+    if (error) throw error;
+    if (!data?.[0]) return null;
+    const result = await reconcileMetaPublication(data[0]);
+    return { status: result.status, transitioned: result.status === 'published' };
+  };
+  const youtube = async () => {
+    const pending = await supabaseAdmin.from('posts').select(reconciliationFields)
+      .eq('platform', 'youtube').in('status', ['publishing', 'published'])
+      .or('youtube_video_id.not.is.null,provider_post_id.not.is.null,platform_post_id.not.is.null')
+      .or('status.eq.publishing,provider_receipt->youtube->>thumbnailStatus.eq.applying,provider_receipt->youtube->>thumbnailStatus.eq.waiting')
+      .or('yt_last_checked_at.is.null,yt_last_checked_at.lt.' + cutoff)
+      .order('yt_last_checked_at', { ascending: true, nullsFirst: true }).order('id').limit(1).abortSignal(dbTimeout());
+    if (pending.error) throw pending.error;
+    const post = pending.data?.[0];
+    return post ? await reconcileYouTube(post) : null;
+  };
+  const tiktok = async () => {
+    const pending = await supabaseAdmin.from('posts').select(tikTokReconciliationFields)
+      .eq('platform', 'tiktok').eq('status', 'publishing').not('provider_post_id', 'is', null)
+      .or('provider_last_checked_at.is.null,provider_last_checked_at.lt.' + cutoff)
+      .order('provider_last_checked_at', { ascending: true, nullsFirst: true }).order('id').limit(1).abortSignal(dbTimeout());
+    if (pending.error) throw pending.error;
+    if (!pending.data?.[0]) return null;
+    const result = await reconcileTikTokPost(pending.data[0]);
+    return { ...result, status: ['published', 'failed'].includes(result.status) ? result.status : 'publishing' };
+  };
+  const results = await Promise.allSettled([meta('facebook'), meta('instagram'), youtube(), tiktok()]);
+  const completed = results.flatMap((item) => item.status === 'fulfilled' && item.value ? [item.value] : []);
+  return {
+    checked: completed.length, published: completed.filter((item) => item.transitioned).length,
+    processing: completed.filter((item) => item.status === 'publishing').length,
+    failed: completed.filter((item) => item.status === 'failed').length,
+    deferred: results.filter((item) => item.status === 'rejected').length,
+  };
 }
 
-import { publishingUnavailable } from "@/lib/publishing-policy";
+async function recoverInterrupted() {
+  const staleBefore = new Date(Date.now() - recoveryAgeMs).toISOString();
+  const withoutReceipt = <T extends { is: (column: string, value: null) => T }>(query: T) =>
+    query.is('provider_post_id', null).is('platform_post_id', null).is('youtube_video_id', null).is('provider_container_id', null);
+  const listing = withoutReceipt(supabaseAdmin.from('posts').select('id,user_id,platform,provider_status,updated_at')
+    .eq('status', 'publishing').eq('published_once', false).not('scheduled_at', 'is', null));
+  const { data, error } = await listing.or('provider_status.is.null,provider_status.neq.outcome_unknown')
+    .or(`updated_at.lt.${staleBefore},and(updated_at.is.null,scheduled_at.lt.${staleBefore})`)
+    .order('updated_at', { ascending: true, nullsFirst: true }).order('id').limit(batchSize).abortSignal(dbTimeout());
+  if (error) throw error;
+  const counts = { retryable: 0, unconfirmed: 0, deferred: 0 };
+  // One statement per row keeps version checks atomic against the original worker.
+  for (const post of data ?? []) {
+    const beforeSubmit = post.provider_status === 'scheduled_preparing';
+    const update = withoutReceipt(supabaseAdmin.from('posts').update({
+      ...publishingFailure(!beforeSubmit, 'The previous scheduler run stopped before submission. You can retry this post.'),
+      updated_at: new Date().toISOString(),
+    }).eq('id', post.id).eq('user_id', post.user_id).eq('platform', post.platform)
+      .eq('status', 'publishing').eq('published_once', false));
+    const stage = post.provider_status === null ? update.is('provider_status', null) : update.eq('provider_status', post.provider_status);
+    const { data: saved, error: writeError } = await (post.updated_at === null
+      ? stage.is('updated_at', null) : stage.eq('updated_at', post.updated_at)).abortSignal(dbTimeout()).select('id').maybeSingle();
+    if (writeError) counts.deferred += 1;
+    else if (saved) counts[beforeSubmit ? 'retryable' : 'unconfirmed'] += 1;
+  }
+  return counts;
+}
+
+async function deliverScheduled(post: ScheduledPost, version: string): Promise<Outcome> {
+  if (post.platform === 'tiktok') {
+    try {
+      await deliverTikTokPost(post);
+      return { state: 'processing' };
+    } catch (error) {
+      return { state: error instanceof Error && 'uncertain' in error && error.uncertain ? 'uncertain' : 'failed',
+        rateLimited: error instanceof Error && 'status' in error && error.status === 429 };
+    }
+  }
+
+  if (!post.platform_account_id) throw new Error('Missing destination after claim');
+  const attempt = { ...post, platform_account_id: post.platform_account_id };
+  let submitting = false;
+  let accepted: Record<string, unknown> | undefined;
+  let reconnect = false;
+  const submit = async (extra: Record<string, unknown> = {}) => {
+    await savePublishingAttempt(attempt, { ...extra, provider_status: 'submitting' }, version);
+    submitting = true;
+  };
+
+  try {
+    if ((post.media_url && !ownedMediaUrl(post.media_url, post.user_id)) ||
+        (post.platform === 'instagram' && Array.isArray(post.media_items) && post.media_items.some((item) => !ownedMediaUrl(item?.url, post.user_id)))) {
+      await savePublishingAttempt(attempt, publishingFailure(false, 'Use media uploaded to your Postinet account.', 'failed'), version);
+      return { state: 'failed' };
+    }
+    const credential = await getProviderCredential({
+      userId: post.user_id, platform: post.platform, destinationId: attempt.platform_account_id,
+    }).catch(() => {
+      reconnect = true;
+      throw new Error('Destination credentials unavailable.');
+    });
+    if (post.platform !== 'youtube' && (!credential.accessToken ||
+      (credential.expiresAt && new Date(credential.expiresAt).getTime() <= Date.now()))) {
+      reconnect = true;
+      throw new Error('Destination credentials expired.');
+    }
+
+    if (post.platform === 'facebook') {
+      await submit();
+      const receipt = await postToFacebook({
+        pageId: attempt.platform_account_id, pageAccessToken: credential.accessToken,
+        message: (post.content || '').trim(), imageUrl: post.media_url || undefined,
+      });
+      accepted = facebookPublicationReceipt(receipt, post.media_url);
+    } else if (post.platform === 'instagram') {
+      const receipt = await publishInstagramPost({
+        accountId: attempt.platform_account_id, accessToken: credential.accessToken, caption: post.content || '',
+        media: Array.isArray(post.media_items) && post.media_items.length ? post.media_items : post.media_url
+          ? [{ url: post.media_url, type: post.media_type === 'video' || /\.(mp4|mov|webm|mkv|avi|m4v)([?#]|$)/i.test(post.media_url) ? 'video' : 'image' }] : [],
+        beforePublish: async (id) => {
+          const latest = await getProviderCredential({ userId: post.user_id, platform: 'instagram', destinationId: attempt.platform_account_id }).catch(() => null);
+          if (latest?.accessToken !== credential.accessToken || latest.updatedAt !== credential.updatedAt) {
+            reconnect = true;
+            throw new Error('Instagram connection changed.');
+          }
+          await submit({ provider_container_id: id });
+        },
+        signal: AbortSignal.timeout(55_000),
+      });
+      accepted = instagramPublicationReceipt(receipt);
+    } else {
+      if (!credential.refreshToken) {
+        reconnect = true;
+        throw new Error('The YouTube channel must be reconnected.');
+      }
+      if (!post.media_url || !post.title) {
+        await savePublishingAttempt(attempt, publishingFailure(false, 'A video and title are required for YouTube.', 'failed'), version);
+        return { state: 'failed' };
+      }
+      const token = await refreshYouTubeAccessToken(credential.refreshToken);
+      await updateOwnedYouTubeCredential(post.user_id, credential, {
+        access_token: token.accessToken, token_expires_at: new Date(Date.now() + token.expiresIn * 1000).toISOString(),
+        ...(token.refreshToken ? { refresh_token: token.refreshToken } : {}),
+      });
+      await submit();
+      const receipt = await uploadYouTubeVideo({
+        accessToken: token.accessToken, title: post.title, description: post.description || '',
+        visibility: post.visibility === 'public' || post.visibility === 'unlisted' ? post.visibility : 'private',
+        mediaUrl: post.media_url, signal: AbortSignal.timeout(110_000),
+      });
+      accepted = {
+        status: 'publishing', provider_status: 'processing', published_once: true,
+        provider_post_id: receipt.videoId, platform_post_id: receipt.videoId, youtube_video_id: receipt.videoId,
+        yt_upload_status: 'uploaded', yt_last_checked_at: null,
+      };
+    }
+    await savePublishingAttempt(attempt, accepted);
+    return { state: accepted.status === 'published' ? 'published' : 'processing' };
+  } catch (error) {
+    if (accepted) {
+      await savePublishingAttempt(attempt, accepted);
+      return { state: accepted.status === 'published' ? 'published' : 'processing' };
+    }
+    const uncertain = submitting && (error instanceof InstagramPublicationUncertain ||
+      error instanceof YouTubeUploadUncertain || error instanceof FacebookProviderError && error.ambiguous);
+    reconnect ||= error instanceof YouTubeRefreshError && error.reconnectRequired ||
+      error instanceof YouTubeUploadRejected && error.httpStatus === 401 || error instanceof InstagramProviderError && error.code === 190 ||
+      error instanceof FacebookProviderError && error.reconnectRequired;
+    const rateLimited = error instanceof YouTubeUploadRejected && error.httpStatus === 429 ||
+      error instanceof FacebookProviderError && error.rateLimited || error instanceof InstagramProviderError && error.rateLimited;
+    const permanent = error instanceof YouTubeUploadRejected && error.httpStatus === 400 ||
+      error instanceof FacebookProviderError && !error.ambiguous && !error.rateLimited ||
+      error instanceof InstagramProviderError && !error.transient && !error.rateLimited;
+    const message = reconnect ? 'Reconnect the destination account before retrying.' :
+      post.platform === 'instagram' ? instagramFailureMessage(error) :
+      error instanceof FacebookProviderError || error instanceof YouTubeUploadRejected || error instanceof YouTubeRefreshError ? error.message :
+      'Publishing failed. Review the destination and media before retrying.';
+    await savePublishingAttempt(attempt, publishingFailure(uncertain, message, reconnect ? 'reconnect_required' : permanent ? 'failed' : 'retryable_failure'),
+      submitting ? undefined : version);
+    return { state: uncertain ? 'uncertain' : 'failed', rateLimited };
+  }
+}
 
 export async function POST(request: Request) {
   const unavailable = publishingUnavailable();
   if (unavailable) return unavailable;
-  if (!process.env.CRON_SECRET) {
-    console.error('[CRON] Missing CRON_SECRET configuration');
-    return NextResponse.json(
-      { ok: false, error: 'Invalid environment configuration' },
-      { status: 500 }
-    );
-  }
-
-  if (!isAuthorized(request)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const secret = process.env.CRON_SECRET;
+  if (!secret) return NextResponse.json({ ok: false, error: 'Invalid scheduler configuration' }, { status: 500 });
+  if (!isAuthorized(request, secret)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const runId = crypto.randomUUID();
-  const startIso = new Date().toISOString();
-  console.log(`[CRON] run_id=${runId} now_utc=${startIso} start`);
+  after(() => runScheduler(runId));
+  return NextResponse.json({ ok: true, accepted: true, run_id: runId }, { status: 202 });
+}
 
+async function runScheduler(runId: string) {
+  const startedAt = Date.now();
+  const nowIso = new Date(startedAt).toISOString();
+  console.info(JSON.stringify({ event: 'scheduler.started', run_id: runId, at: nowIso }));
+  const report = {
+    run_id: runId, due_count: null as number | null, selected_count: 0, processed: 0,
+    published: 0, processing: 0, failed: 0, skipped: 0, uncertain_count: 0, worker_error_count: 0,
+    reconciliation: null as Awaited<ReturnType<typeof reconcileAccepted>> | null,
+    recovery: null as Awaited<ReturnType<typeof recoverInterrupted>> | null,
+  };
+  let ok = true;
+  const maintenance = Promise.allSettled([reconcileAccepted(), recoverInterrupted()]);
   try {
-    const nowIso = new Date().toISOString();
-    const pending = await supabaseAdmin.from('posts').select(reconciliationFields)
-      .eq('platform', PLATFORMS.YOUTUBE)
-      .in('status', ['publishing', 'published'])
-      .or('youtube_video_id.not.is.null,provider_post_id.not.is.null,platform_post_id.not.is.null')
-      .or('status.eq.publishing,provider_receipt->youtube->>thumbnailStatus.eq.applying,provider_receipt->youtube->>thumbnailStatus.eq.waiting')
-      .or('yt_last_checked_at.is.null,yt_last_checked_at.lt.' + new Date(Date.now() - 60_000).toISOString())
-      .order('yt_last_checked_at', { ascending: true, nullsFirst: true }).limit(5);
-    if (pending.error) console.error('[CRON] YouTube reconciliation lookup failed');
-    const reconciled = await Promise.allSettled((pending.data || []).map(async (post) => {
+    const direct = tikTokDirectPostEnabled();
+    const inbox = tikTokUploadEnabled();
+    const findDue = () => {
+      const query = supabaseAdmin.from('posts').select(
+        'id,user_id,scheduled_at,platform,platform_account_id,content,media_url,media_type,media_items,title,description,visibility,updated_at,publishing_mode,publishing_consent_at,tiktok_settings',
+        { count: 'exact' },
+      ).eq('status', 'scheduled').eq('published_once', false)
+        .is('provider_post_id', null).is('platform_post_id', null).is('youtube_video_id', null)
+        .in('platform', direct || inbox ? ['facebook', 'instagram', 'youtube', 'tiktok'] : ['facebook', 'instagram', 'youtube'])
+        .lte('scheduled_at', nowIso).order('scheduled_at').order('id').limit(batchSize).abortSignal(dbTimeout());
+      if (direct !== inbox) {
+        const mode = direct ? 'direct' : 'inbox';
+        return query.or(`platform.neq.tiktok,publishing_mode.eq.${mode},and(publishing_mode.is.null,tiktok_settings->>mode.eq.${mode})`);
+      }
+      return query;
+    };
+    const { data: scheduledPosts, count, error } = await findDue();
+    if (error) throw new Error('Due post query failed.');
+    report.due_count = count;
+    report.selected_count = scheduledPosts?.length ?? 0;
+    const rateLimited = new Set<Platform>();
+
+    for (const scheduledPost of (scheduledPosts ?? []) as ScheduledPost[]) {
+      if (rateLimited.has(scheduledPost.platform) ||
+          Date.now() + allowance[scheduledPost.platform] + 10_000 > startedAt + runBudgetMs) {
+        report.skipped += 1;
+        continue;
+      }
       try {
-        return await reconcileYouTube(post);
+        const processedAt = new Date().toISOString();
+        const missing = !scheduledPost.platform_account_id;
+        const claim = supabaseAdmin.from('posts').update({ status: missing ? 'failed' : 'publishing', updated_at: processedAt,
+          provider_status: missing ? 'failed' : scheduledPost.platform === 'tiktok' ? 'uploading' : 'scheduled_preparing',
+          error_message: missing ? 'The scheduled post has no destination.' : null,
+          ...(scheduledPost.platform === 'instagram' ? { provider_container_id: null } : {}),
+        }).eq('id', scheduledPost.id).eq('user_id', scheduledPost.user_id).eq('platform', scheduledPost.platform)
+          .eq('status', 'scheduled').eq('published_once', false)
+          .is('provider_post_id', null).is('youtube_video_id', null).is('platform_post_id', null)
+          .eq('scheduled_at', scheduledPost.scheduled_at);
+        const destinationClaim = scheduledPost.platform_account_id === null
+          ? claim.is('platform_account_id', null) : claim.eq('platform_account_id', scheduledPost.platform_account_id);
+        const { data: claimedPost, error: claimError } = await (scheduledPost.updated_at
+          ? destinationClaim.eq('updated_at', scheduledPost.updated_at) : destinationClaim.is('updated_at', null))
+          .abortSignal(dbTimeout()).select('updated_at').maybeSingle();
+        if (claimError) throw claimError;
+        if (!claimedPost) {
+          report.skipped += 1;
+          continue;
+        }
+        report.processed += 1;
+        const outcome = missing ? { state: 'failed' as const } : await deliverScheduled(scheduledPost, claimedPost.updated_at);
+        if (outcome.rateLimited || outcome.state === 'uncertain') rateLimited.add(scheduledPost.platform);
+        if (outcome.state === 'uncertain') report.uncertain_count += 1;
+        else report[outcome.state] += 1;
       } catch {
-        console.error(`[CRON] YouTube reconciliation deferred for ${post.id}`);
-      }
-    }));
-    const youtubePublishedCount = reconciled.filter((item) => item.status === 'fulfilled' && item.value?.transitioned).length;
-    const tiktokPending = await supabaseAdmin.from('posts').select('id,user_id,platform_account_id,provider_post_id,publishing_mode,tiktok_settings')
-      .eq('platform', PLATFORMS.TIKTOK).eq('status', 'publishing').not('provider_post_id', 'is', null)
-      .or('provider_last_checked_at.is.null,provider_last_checked_at.lt.' + new Date(Date.now() - 60_000).toISOString()).limit(10);
-    const tiktokReconciled = await Promise.allSettled((tiktokPending.data || []).map((post: any) => reconcileTikTokPost(post)));
-    const tiktokPublishedCount = tiktokReconciled.filter((item) => item.status === 'fulfilled' && item.value.transitioned).length;
-
-    const { data: scheduledPosts, error } = await supabaseAdmin
-      .from('posts')
-      .select(
-        `
-        id,
-        user_id,
-        scheduled_at,
-        platform,
-        platform_account_id,
-        published_once,
-        content,
-        media_url,
-        media_items,
-        title,
-        description,
-        visibility,
-        status
-      `
-      )
-      .eq('status', 'scheduled')
-      .eq('published_once', false)
-      .in('platform', [PLATFORMS.FACEBOOK, PLATFORMS.YOUTUBE, PLATFORMS.INSTAGRAM, PLATFORMS.TIKTOK])
-      // A delayed or missed cron invocation must still pick up every due post.
-      .lte('scheduled_at', nowIso)
-      .order('scheduled_at', { ascending: true });
-
-    if (error) {
-      throw error;
-    }
-
-    if (!scheduledPosts || scheduledPosts.length === 0) {
-      console.log(
-        `[CRON] run_id=${runId} now_utc=${new Date().toISOString()} selected_count=0 claimed_count=0 youtube_published_count=0 youtube_failed_count=0 fb_published_count=0 fb_failed_count=0`
-      );
-      return NextResponse.json({
-        ok: true,
-        processed: 0,
-        published: youtubePublishedCount + tiktokPublishedCount,
-        failed: 0,
-        run_id: runId,
-        tiktok_published_count: tiktokPublishedCount,
-      });
-    }
-
-    const eligibleCount = scheduledPosts.length;
-    let claimedCount = 0;
-    let youtubeAcceptedCount = 0;
-    let youtubeFailedCount = 0;
-    let fbPublishedCount = 0;
-    let fbFailedCount = 0;
-    let instagramPublishedCount = 0;
-    let instagramFailedCount = 0;
-    let tiktokAcceptedCount = 0;
-    let tiktokFailedCount = 0;
-
-    for (const scheduledPost of scheduledPosts) {
-      const tiktokSettings = scheduledPost.platform === PLATFORMS.TIKTOK
-        ? await supabaseAdmin.from('posts').select('publishing_mode,publishing_consent_at,tiktok_settings')
-          .eq('id', scheduledPost.id).eq('status', 'scheduled').eq('scheduled_at', scheduledPost.scheduled_at).maybeSingle()
-        : null;
-      if (tiktokSettings && (!tiktokSettings.data ||
-          (tiktokSettings.data.publishing_mode === 'direct' ? !tikTokDirectPostEnabled() : !tikTokUploadEnabled()))) continue;
-      const processedAt = new Date().toISOString();
-      const { data: claimedPost, error: claimError } = await supabaseAdmin
-        .from('posts')
-        .update({ status: 'publishing', updated_at: processedAt,
-          ...(tiktokSettings ? { provider_status: 'uploading' } : {}) })
-        .eq('id', scheduledPost.id)
-        .eq('status', 'scheduled')
-        .eq('published_once', false)
-        .is('provider_post_id', null).is('youtube_video_id', null).is('platform_post_id', null)
-        .eq('scheduled_at', scheduledPost.scheduled_at)
-        .select('id')
-        .maybeSingle();
-
-      if (claimError) {
-        throw claimError;
-      }
-
-      if (!claimedPost) {
-        continue;
-      }
-
-      claimedCount += 1;
-      const mediaKind = getMediaKind(scheduledPost?.media_url);
-      console.log(
-        `[CRON] run_id=${runId} now_utc=${processedAt} post_id=${scheduledPost.id} media=${mediaKind} platform=${scheduledPost.platform}`
-      );
-
-      if (scheduledPost.published_once) {
-        const { error: updateError } = await supabaseAdmin
-          .from('posts')
-          .update({
-            status: 'published',
-            updated_at: processedAt,
-          })
-          .eq('id', scheduledPost.id);
-        if (updateError) {
-          throw updateError;
-        }
-        continue;
-      }
-
-      if (scheduledPost.platform === PLATFORMS.FACEBOOK) {
-        const pageId = scheduledPost.platform_account_id;
-        if (!pageId) {
-          const { error: updateError } = await supabaseAdmin
-            .from('posts')
-            .update({
-              status: 'failed',
-              error_message: 'Missing Facebook Page ID for scheduled post',
-              updated_at: processedAt,
-            })
-            .eq('id', scheduledPost.id);
-          if (updateError) {
-            throw updateError;
-          }
-          fbFailedCount += 1;
-          continue;
-        }
-
-        const { data: connection, error: connectionError } = await supabaseAdmin
-          .from('connected_accounts')
-          .select('id')
-          .eq('user_id', scheduledPost.user_id)
-          .eq('platform', PLATFORMS.FACEBOOK)
-          .eq('facebook_page_id', pageId)
-          .single();
-
-        if (connectionError || !connection) {
-          const { error: updateError } = await supabaseAdmin
-            .from('posts')
-            .update({
-              status: 'failed',
-              error_message: 'Facebook Page connection not found',
-              updated_at: processedAt,
-            })
-            .eq('id', scheduledPost.id);
-          if (updateError) {
-            throw updateError;
-          }
-          fbFailedCount += 1;
-          continue;
-        }
-
-        let credential;
-        try {
-          credential = await getProviderCredential({ userId: scheduledPost.user_id, platform: 'facebook', destinationId: pageId });
-        } catch {
-          await supabaseAdmin.from('posts').update({ status: 'failed', error_message: 'Facebook Page must be reconnected', updated_at: processedAt }).eq('id', scheduledPost.id).eq('user_id', scheduledPost.user_id);
-          fbFailedCount += 1;
-          continue;
-        }
-
-        if (credential.expiresAt && new Date(credential.expiresAt).getTime() < Date.now()) {
-          const { error: updateError } = await supabaseAdmin
-            .from('posts')
-            .update({
-              status: 'failed',
-              error_message: 'Facebook Page access token expired',
-              updated_at: processedAt,
-            })
-            .eq('id', scheduledPost.id);
-          if (updateError) {
-            throw updateError;
-          }
-          fbFailedCount += 1;
-          continue;
-        }
-
-        const message = (scheduledPost.content || '').trim();
-        const imageUrl = scheduledPost.media_url || undefined;
-
-        try {
-          const postResult = await postToFacebook({
-            pageId,
-            pageAccessToken: credential.accessToken,
-            message,
-            imageUrl,
-          });
-
-          const { error: postUpdateError } = await supabaseAdmin
-            .from('posts')
-            .update({
-              status: 'published',
-              error_message: null,
-              published_once: true,
-              posted_at: processedAt,
-              published_at: processedAt,
-              provider_post_id: postResult.id,
-              platform_post_id: postResult.id,
-              updated_at: processedAt,
-            })
-            .eq('id', scheduledPost.id);
-          if (postUpdateError) {
-            throw postUpdateError;
-          }
-
-          fbPublishedCount += 1;
-        } catch (postError: any) {
-          console.error(
-            `[CRON] run_id=${runId} now_utc=${processedAt} publish_failed post_id=${scheduledPost.id} error=${postError?.message || 'unknown'}`
-          );
-          const { error: postUpdateError } = await supabaseAdmin
-            .from('posts')
-            .update({
-              status: postError instanceof FacebookProviderError && postError.ambiguous ? 'publishing' : 'failed',
-              error_message: postError?.message || 'Failed to publish to Facebook',
-              updated_at: processedAt,
-            })
-            .eq('id', scheduledPost.id);
-          if (postUpdateError) {
-            throw postUpdateError;
-          }
-          fbFailedCount += 1;
-        }
-        continue;
-      }
-
-      if (scheduledPost.platform === PLATFORMS.INSTAGRAM) {
-        const { data: account } = await supabaseAdmin
-          .from('platform_accounts')
-          .select('id, platform_account_id, connection_status')
-          .eq('user_id', scheduledPost.user_id)
-          .eq('platform', PLATFORMS.INSTAGRAM)
-          .eq('platform_account_id', scheduledPost.platform_account_id || '')
-          .maybeSingle();
-        let credential = null;
-        if (account && account.connection_status === 'connected') {
-          try { credential = await getProviderCredential({ userId: scheduledPost.user_id, platform: 'instagram', destinationId: account.platform_account_id }); }
-          catch { credential = null; }
-        }
-
-        if (!account || account.connection_status !== 'connected' || !credential?.accessToken) {
-          await supabaseAdmin.from('posts').update({
-            status: 'failed',
-            provider_status: 'reconnect_required',
-            error_message: 'Instagram account must be reconnected',
-            updated_at: processedAt,
-          }).eq('id', scheduledPost.id);
-          instagramFailedCount += 1;
-          continue;
-        }
-
-        const storedMedia = Array.isArray(scheduledPost.media_items)
-          ? scheduledPost.media_items
-          : scheduledPost.media_url
-            ? [{ url: scheduledPost.media_url, type: mediaKind === 'video' ? 'video' : 'image' }]
-            : [];
-        try {
-          const receipt = await publishInstagramPost({
-            accountId: account.platform_account_id,
-            accessToken: credential.accessToken,
-            caption: scheduledPost.content || '',
-            media: storedMedia,
-          });
-          await supabaseAdmin.from('posts').update({
-            status: 'published',
-            provider_status: 'published',
-            error_message: null,
-            published_once: true,
-            posted_at: processedAt,
-            published_at: processedAt,
-            provider_post_id: receipt.providerMediaId,
-            platform_post_id: receipt.providerMediaId,
-            provider_container_id: receipt.containerId,
-            provider_receipt: receipt,
-            updated_at: processedAt,
-          }).eq('id', scheduledPost.id);
-          instagramPublishedCount += 1;
-        } catch (postError) {
-          const providerError = postError instanceof InstagramProviderError ? postError : null;
-          await supabaseAdmin.from('posts').update({
-            status: providerError?.ambiguous ? 'publishing' : 'failed',
-            provider_status: providerError?.ambiguous ? 'outcome_unknown' : 'failed',
-            error_message: postError instanceof Error ? postError.message : 'Instagram publishing failed',
-            provider_receipt: providerError ? {
-              code: providerError.code,
-              subcode: providerError.subcode,
-              transient: providerError.transient,
-              rate_limited: providerError.rateLimited,
-              ambiguous: providerError.ambiguous,
-            } : null,
-            updated_at: processedAt,
-          }).eq('id', scheduledPost.id);
-          instagramFailedCount += 1;
-        }
-        continue;
-      }
-
-      if (scheduledPost.platform === PLATFORMS.TIKTOK) {
-        try {
-          await deliverTikTokPost({ ...scheduledPost, ...tiktokSettings?.data });
-          tiktokAcceptedCount += 1;
-        } catch {
-          tiktokFailedCount += 1;
-        }
-        continue;
-      }
-
-      if (scheduledPost.platform !== PLATFORMS.YOUTUBE) {
-        const { error: updateError } = await supabaseAdmin
-          .from('posts')
-          .update({
-            status: 'failed',
-            error_message: 'Unsupported platform for scheduled publishing',
-            updated_at: processedAt,
-          })
-          .eq('id', scheduledPost.id);
-        if (updateError) {
-          throw updateError;
-        }
-        youtubeFailedCount += 1;
-        continue;
-      }
-
-      if (!scheduledPost.platform_account_id) {
-        const { error: updateError } = await supabaseAdmin
-          .from('posts')
-          .update({
-            status: 'failed',
-            error_message: 'Missing YouTube channel ID for scheduled post',
-            updated_at: processedAt,
-          })
-          .eq('id', scheduledPost.id);
-        if (updateError) {
-          throw updateError;
-        }
-        youtubeFailedCount += 1;
-        continue;
-      }
-
-      const { data: account, error: accountError } = await supabaseAdmin
-        .from('platform_accounts')
-        .select('id, platform_account_id')
-        .eq('user_id', scheduledPost.user_id)
-        .eq('platform', PLATFORMS.YOUTUBE)
-        .eq('platform_account_id', scheduledPost.platform_account_id)
-        .single();
-
-      let youtubeCredential = null;
-      if (!accountError && account) {
-        try { youtubeCredential = await getProviderCredential({ userId: scheduledPost.user_id, platform: 'youtube', destinationId: account.platform_account_id }); }
-        catch { youtubeCredential = null; }
-      }
-
-      if (accountError || !account || !youtubeCredential?.refreshToken) {
-        const { error: updateError } = await supabaseAdmin
-          .from('posts')
-          .update({
-            status: 'failed',
-            error_message: 'YouTube channel connection not found',
-            updated_at: processedAt,
-          })
-          .eq('id', scheduledPost.id);
-        if (updateError) {
-          throw updateError;
-        }
-        youtubeFailedCount += 1;
-        continue;
-      }
-
-      let youtubeAccepted = false;
-      try {
-        const { accessToken, expiresIn } = await refreshYouTubeAccessToken(youtubeCredential.refreshToken);
-        const tokenExpiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
-
-        await supabaseAdmin
-          .from('platform_accounts')
-          .update({ access_token: accessToken, token_expires_at: tokenExpiresAt })
-          .eq('id', account.id);
-        await rotateProviderCredential({
-          userId: scheduledPost.user_id, platform: 'youtube', accountKind: 'platform_account', accountRecordId: account.id,
-          accessToken, refreshToken: youtubeCredential.refreshToken, tokenType: 'Bearer', expiresAt: tokenExpiresAt,
-        });
-
-        if (!scheduledPost.media_url) {
-          throw new Error('Missing video for YouTube publish');
-        }
-
-        if (!scheduledPost.title) {
-          throw new Error('Missing title for YouTube publish');
-        }
-
-        const uploadResult = await uploadYouTubeVideo({
-          accessToken,
-          title: scheduledPost.title,
-          description: scheduledPost.description || '',
-          visibility: (scheduledPost.visibility || 'private') as 'public' | 'unlisted' | 'private',
-          mediaUrl: scheduledPost.media_url,
-        });
-        youtubeAccepted = true;
-        const { error: acceptanceError } = await supabaseAdmin.from('posts').update({
-          status: 'publishing',
-          published_once: true,
-          provider_post_id: uploadResult.videoId,
-          platform_post_id: uploadResult.videoId,
-          youtube_video_id: uploadResult.videoId,
-          yt_upload_status: 'uploaded',
-          yt_last_checked_at: null,
-          updated_at: new Date().toISOString(),
-        }).eq('id', scheduledPost.id).eq('status', 'publishing');
-        if (acceptanceError) throw new Error('YouTube accepted the upload but the receipt could not be saved.');
-        youtubeAcceptedCount += 1;
-      } catch (postError: any) {
-        console.error(
-          `[CRON] run_id=${runId} now_utc=${processedAt} publish_failed post_id=${scheduledPost.id} error=${postError?.message || 'unknown'}`
-        );
-        const { error: postUpdateError } = await supabaseAdmin
-          .from('posts')
-          .update({
-            status: youtubeAccepted || postError instanceof YouTubeUploadUncertain ? 'publishing' : 'failed',
-            error_message: postError?.message || 'Failed to publish to YouTube',
-            updated_at: processedAt,
-          })
-          .eq('id', scheduledPost.id).eq('published_once', false);
-        if (postUpdateError) {
-          throw postUpdateError;
-        }
-
-        youtubeFailedCount += 1;
+        report.worker_error_count += 1;
       }
     }
-
-    console.log(
-      `[CRON] run_id=${runId} now_utc=${new Date().toISOString()} selected_count=${eligibleCount} claimed_count=${claimedCount} youtube_published_count=${youtubePublishedCount} youtube_failed_count=${youtubeFailedCount} fb_published_count=${fbPublishedCount} fb_failed_count=${fbFailedCount}`
-    );
-
-    return NextResponse.json({
-      ok: true,
-      processed: claimedCount,
-      published: youtubePublishedCount + fbPublishedCount + instagramPublishedCount + tiktokPublishedCount,
-      failed: youtubeFailedCount + fbFailedCount + instagramFailedCount + tiktokFailedCount,
-      run_id: runId,
-      youtube_accepted_count: youtubeAcceptedCount,
-      youtube_published_count: youtubePublishedCount,
-      youtube_failed_count: youtubeFailedCount,
-      fb_published_count: fbPublishedCount,
-      fb_failed_count: fbFailedCount,
-      instagram_published_count: instagramPublishedCount,
-      instagram_failed_count: instagramFailedCount,
-      tiktok_accepted_count: tiktokAcceptedCount,
-      tiktok_published_count: tiktokPublishedCount,
-      tiktok_failed_count: tiktokFailedCount,
-    });
-  } catch (error: any) {
-    console.error('[CRON] Scheduled publish error:', error);
-    return NextResponse.json(
-      { ok: false, error: error.message || 'Failed to publish scheduled posts' },
-      { status: 500 }
-    );
+  } catch {
+    ok = false;
   }
+  const [reconciled, recovery] = await maintenance;
+  if (reconciled.status === 'fulfilled') report.reconciliation = reconciled.value;
+  if (recovery.status === 'fulfilled') report.recovery = recovery.value;
+  if (recovery.status === 'rejected') report.worker_error_count += 1;
+  const result = { ok, ...report,
+    deferred_count: report.due_count === null ? null : Math.max(0, report.due_count - report.selected_count),
+    published: report.published + (report.reconciliation?.published ?? 0),
+    duration_ms: Date.now() - startedAt,
+  };
+  console.info(JSON.stringify({ event: 'scheduler.completed', ...result }));
 }

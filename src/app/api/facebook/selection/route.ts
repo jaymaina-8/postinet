@@ -4,16 +4,28 @@ import { getFacebookPages } from "@/lib/facebook/oauth";
 import { openPendingFacebookAuthorization } from "@/lib/oauth/flow";
 import { PLATFORMS } from "@/lib/platforms";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { upsertProviderCredential } from "@/lib/provider-credentials";
+
+class PendingFacebookError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
 
 async function getPending(request: NextRequest) {
   const supabase = await createSupabaseServerClient();
   const { data: { user } } = await supabase.auth.getUser();
-  if (!user) throw new Error("Unauthorized");
+  if (!user) throw new PendingFacebookError("Sign in again before connecting Facebook.", 401);
   const value = request.cookies.get("postinet_fb_pending")?.value;
-  if (!value) throw new Error("Facebook Page selection expired. Please reconnect.");
-  const pending = openPendingFacebookAuthorization(value);
-  if (pending.userId !== user.id) throw new Error("Unauthorized");
+  let pending;
+  try {
+    if (!value) throw new Error();
+    pending = openPendingFacebookAuthorization(value);
+  } catch {
+    throw new PendingFacebookError("Facebook Page selection expired. Please reconnect.", 400);
+  }
+  if (pending.userId !== user.id) throw new PendingFacebookError("Facebook authorization belongs to another account.", 401);
   return { user, pending };
 }
 
@@ -37,8 +49,8 @@ export async function GET(request: NextRequest) {
       })),
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unable to load Facebook Pages";
-    return NextResponse.json({ error: message }, { status: message === "Unauthorized" ? 401 : 400 });
+    const message = error instanceof PendingFacebookError ? error.message : "Could not load Facebook Pages. Try reconnecting.";
+    return NextResponse.json({ error: message }, { status: error instanceof PendingFacebookError ? error.status : 502 });
   }
 }
 
@@ -78,8 +90,9 @@ export async function POST(request: NextRequest) {
         updated_at: new Date().toISOString(),
       };
       const result = existing
-        ? await supabaseAdmin.from("connected_accounts").update(payload).eq("id", existing.id).select("id").single()
-        : await supabaseAdmin.from("connected_accounts").insert(payload).select("id").single();
+        ? await supabaseAdmin.from("connected_accounts").update(payload).eq("id", existing.id)
+            .eq("user_id", pending.userId).eq("platform", PLATFORMS.FACEBOOK).eq("facebook_page_id", page.id)
+        : await supabaseAdmin.from("connected_accounts").insert(payload);
       if (result.error) {
         if (result.error.message.includes("connected_accounts_user_platform_idx")) {
           return NextResponse.json({
@@ -89,21 +102,13 @@ export async function POST(request: NextRequest) {
         }
         throw result.error;
       }
-      await upsertProviderCredential({
-        userId: pending.userId,
-        platform: "facebook",
-        accountKind: "connected_account",
-        accountRecordId: result.data.id,
-        accessToken: page.access_token,
-        expiresAt: pending.expiresAt ? new Date(pending.expiresAt).toISOString() : null,
-      });
     }
 
     const response = NextResponse.json({ success: true, connected: selectedPages.length });
     response.cookies.set("postinet_fb_pending", "", { path: "/api/facebook", maxAge: 0 });
     return response;
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unable to connect Facebook Pages";
-    return NextResponse.json({ error: message }, { status: message === "Unauthorized" ? 401 : 500 });
+    const message = error instanceof PendingFacebookError ? error.message : "Could not connect the selected Facebook Pages. Try again.";
+    return NextResponse.json({ error: message }, { status: error instanceof PendingFacebookError ? error.status : 500 });
   }
 }

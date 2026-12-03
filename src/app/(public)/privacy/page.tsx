@@ -35,7 +35,7 @@ export default function PrivacyPage() {
                 <strong>Social Media Credentials:</strong> OAuth tokens, granted permissions, and connection data for platforms you connect (Facebook, Instagram, YouTube, and TikTok)
               </li>
               <li>
-                <strong>Content Data:</strong> Posts, schedules, templates, and other content you create through our platform
+                <strong>Content Data:</strong> Posts, schedules, templates, and uploaded images and videos. Uploaded files are stored at public URLs so connected platforms can retrieve them. Anyone with a file’s URL can access it.
               </li>
               <li>
                 <strong>Usage Data:</strong> Information about how you interact with our service, including pages visited and features used
@@ -64,15 +64,7 @@ export default function PrivacyPage() {
           <section>
             <h2 className="mb-4 text-2xl font-semibold text-gray-900">How We Store & Protect Your Data</h2>
             <p className="mb-4 leading-relaxed">
-              We implement industry-standard security measures to protect your personal information:
-            </p>
-            <ul className="ml-6 list-disc space-y-2">
-              <li>Data encryption in transit and at rest</li>
-              <li>Secure authentication and access controls</li>
-              <li>Regular security audits and monitoring</li>
-              <li>Limited access to personal data on a need-to-know basis</li>
-              <li>Secure cloud infrastructure with reputable providers</li>
-            </ul>
+              Postinet uses signed-in sessions to manage accounts and checks connection ownership in its publishing routes.</p>
             <p className="mt-4 leading-relaxed">
               However, no method of transmission over the Internet or electronic storage is 100% secure. 
               While we strive to use commercially acceptable means to protect your data, we cannot guarantee absolute security.
@@ -85,13 +77,15 @@ export default function PrivacyPage() {
               Postinet integrates with third-party social media platforms and services, including but not limited to:
             </p>
             <ul className="ml-6 list-disc space-y-2">
-              <li><strong>Facebook/Meta:</strong> We use Facebook OAuth to connect your account and publish content</li>
+              <li><strong>Facebook and Instagram:</strong> We use Meta authorization to connect eligible accounts, check destinations, and publish content</li>
               <li><strong>Google/YouTube:</strong> We use Google OAuth to connect your YouTube channel</li>
               <li><strong>TikTok:</strong> We use TikTok Login Kit for profile access and the Content Posting API to post directly or deliver a draft to your TikTok inbox</li>
             </ul>
             <p className="mt-4 leading-relaxed">
               When you connect these services, we receive access tokens and basic profile information. 
-              We only use this data to provide our publishing services. These third-party services have their own privacy policies 
+              We use connection data to list destinations, check their status, and publish on your behalf. Disconnecting
+              stops future sends through that connection. To revoke the provider grant itself, use the provider’s settings.
+              These third-party services have their own privacy policies
               governing the collection and use of your information. We encourage you to review their privacy policies.
             </p>
             <p className="mt-4 leading-relaxed">
@@ -125,8 +119,7 @@ export default function PrivacyPage() {
               outlined in this Privacy Policy, unless a longer retention period is required or permitted by law.
             </p>
             <p className="mt-4 leading-relaxed">
-              When you delete your account, we will delete or anonymize your personal information, except where we are 
-              required to retain it for legal, regulatory, or legitimate business purposes.
+              You can request account and media deletion through our data deletion page. Deleting a draft removes the draft record. Its uploaded files may remain in Storage.
             </p>
           </section>
 

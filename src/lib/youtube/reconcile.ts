@@ -3,7 +3,7 @@ import { fetchYouTubeVideoStatus, refreshYouTubeAccessToken } from "./client";
 import { setYouTubeThumbnail } from "./upload";
 import { selectedThumbnail, youtubeOutcome, youtubeVideoId } from "./post-state";
 import { publishingAllowed } from "@/lib/publishing-policy";
-import { getProviderCredential, rotateProviderCredential } from "../provider-credentials.ts";
+import { getProviderCredential, updateOwnedYouTubeCredential } from "../provider-credentials.ts";
 
 export const reconciliationFields = "id,user_id,platform,platform_account_id,status,updated_at,yt_last_checked_at,youtube_video_id,provider_post_id,platform_post_id,provider_receipt,media_items,published_at,posted_at,yt_upload_type";
 
@@ -42,18 +42,15 @@ export async function reconcileYouTube(post: any, options: { retry?: boolean; re
     async function refresh() {
       if (!credential.refreshToken) throw new Error("Reconnect the destination YouTube channel.");
       const refreshed = await refreshYouTubeAccessToken(credential.refreshToken);
-      token = refreshed.accessToken;
       const expiresAt = new Date(Date.now() + refreshed.expiresIn * 1000).toISOString();
-      await db.from("platform_accounts").update({
-        access_token: token, token_expires_at: expiresAt,
-      }).eq("id", account.id).eq("user_id", post.user_id).eq("platform", "youtube")
-        .eq("platform_account_id", post.platform_account_id);
-      await rotateProviderCredential({
-        userId: post.user_id, platform: "youtube", accountKind: "platform_account", accountRecordId: account.id,
-        accessToken: token, refreshToken: credential.refreshToken, tokenType: "Bearer", expiresAt,
+      credential.updatedAt = await updateOwnedYouTubeCredential(post.user_id, credential, {
+        access_token: refreshed.accessToken, token_expires_at: expiresAt,
+        ...(refreshed.refreshToken ? { refresh_token: refreshed.refreshToken } : {}),
       });
+      if (refreshed.refreshToken) credential.refreshToken = refreshed.refreshToken;
+      token = refreshed.accessToken;
     }
-    if (!token || !(Date.parse(account.token_expires_at) > Date.now() + 30_000)) await refresh();
+    if (!token || !(Date.parse(String(credential.expiresAt)) > Date.now() + 30_000)) await refresh();
     let refreshedUnauthorized = false;
     async function readStatus() {
       for (let attempt = 0; ; attempt++) {
@@ -67,7 +64,7 @@ export async function reconcileYouTube(post: any, options: { retry?: boolean; re
             await refresh();
             continue;
           }
-          if (attempt >= 1 || !(error.status === 429 || error.status >= 500 ||
+          if (attempt >= 1 || !(error.status >= 500 ||
             ["TypeError", "TimeoutError", "AbortError"].includes(error.name))) throw error;
           await new Promise((resolve) => setTimeout(resolve, 500));
         }
@@ -75,13 +72,12 @@ export async function reconcileYouTube(post: any, options: { retry?: boolean; re
     }
     const video = await readStatus();
     const outcome = youtubeOutcome(video.processingStatus, video.uploadStatus);
-    const status = outcome === "publishing" && post.status !== "publishing" ? post.status : outcome;
+    const status = post.status === "publishing" ? outcome : post.status;
     state.visibility = video.privacyStatus;
     state.channelTitle = video.channelTitle;
     state.thumbnailUrl = video.thumbnailUrl || state.thumbnailUrl || null;
     delete state.statusError;
-    const failure = status === "failed" ? video.rejectionReason || video.processingFailureReason ||
-      (outcome === "failed" ? "YouTube rejected the upload or could not process it." : null) : null;
+    const failure = status === "failed" ? "YouTube rejected the upload or could not process it." : null;
     const updates: Record<string, unknown> = {
       status, published_once: status !== "failed", youtube_video_id: id,
       yt_upload_status: video.uploadStatus, yt_processing_status: video.processingStatus,
@@ -115,7 +111,7 @@ export async function reconcileYouTube(post: any, options: { retry?: boolean; re
         delete state.thumbnailError;
       } catch (error) {
         state.thumbnailStatus = "failed";
-        state.thumbnailError = error instanceof Error ? error.message : "YouTube thumbnail failed.";
+        state.thumbnailError = "YouTube could not apply the thumbnail. Review the image and channel permissions.";
       }
       if (state.thumbnailStatus === "applied") {
         try {
@@ -133,7 +129,7 @@ export async function reconcileYouTube(post: any, options: { retry?: boolean; re
     return { status, thumbnailStatus: state.thumbnailStatus, transitioned: status === "published" && post.status !== "published" };
   } catch (error) {
     delete state.lease;
-    state.statusError = error instanceof Error ? error.message : "YouTube status check failed.";
+    state.statusError = "YouTube status check failed. Check the channel connection and try again.";
     await save();
     throw error;
   }

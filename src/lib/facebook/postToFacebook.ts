@@ -28,18 +28,22 @@ export interface FacebookErrorResponse {
 
 export class FacebookProviderError extends Error {
   readonly ambiguous: boolean;
+  readonly reconnectRequired: boolean;
+  readonly rateLimited: boolean;
 
-  constructor(message: string, ambiguous: boolean) {
+  constructor(message: string, ambiguous: boolean, options: { reconnectRequired?: boolean; rateLimited?: boolean } = {}) {
     super(message);
     this.name = 'FacebookProviderError';
     this.ambiguous = ambiguous;
+    this.reconnectRequired = Boolean(options.reconnectRequired);
+    this.rateLimited = Boolean(options.rateLimited);
   }
 }
 
 const FACEBOOK_GRAPH_API_VERSION = process.env.FACEBOOK_GRAPH_API_VERSION || 'v19.0';
 const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v']);
 
-function isVideoUrl(mediaUrl: string): boolean {
+export function isFacebookVideoUrl(mediaUrl: string): boolean {
   try {
     const { pathname } = new URL(mediaUrl);
     const extension = pathname.split('.').pop()?.toLowerCase();
@@ -49,23 +53,51 @@ function isVideoUrl(mediaUrl: string): boolean {
   }
 }
 
+export function facebookPublicationReceipt(receipt: FacebookPostResponse, mediaUrl?: string | null) {
+  const processing = Boolean(mediaUrl && isFacebookVideoUrl(mediaUrl));
+  const id = receipt.post_id || receipt.id;
+  const now = new Date().toISOString();
+  return {
+    status: processing ? "publishing" : "published",
+    provider_status: processing ? "processing" : "published",
+    provider_post_id: processing ? receipt.id : id,
+    platform_post_id: id,
+    provider_receipt: { facebook: { id: receipt.id, kind: processing ? "video" : "post" } },
+    published_once: true,
+    posted_at: processing ? null : now,
+    published_at: processing ? null : now,
+    error_message: null,
+  };
+}
+
 async function postForm(url: string, params: URLSearchParams): Promise<FacebookPostResponse> {
   let response: Response;
   try {
-    response = await fetch(`${url}?${params.toString()}`, {
+    response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params,
+      signal: AbortSignal.timeout(30_000),
     });
   } catch (error) {
-    throw new FacebookProviderError(error instanceof Error ? error.message : 'Facebook request failed', true);
+    throw new FacebookProviderError('Facebook did not confirm the publication.', true);
   }
   const data = await response.json().catch(() => ({}));
-  if (!response.ok || data.error) {
+  if (!response.ok || data?.error) {
     const provider = data as FacebookErrorResponse;
+    const reconnectRequired = provider?.error?.code === 190 || response.status === 401;
+    const rateLimited = response.status === 429 || [4, 17, 32, 613].includes(provider?.error?.code);
     throw new FacebookProviderError(
-      `Facebook API error: ${provider.error?.message || response.statusText} (Code: ${provider.error?.code || response.status})`,
-      response.status >= 500,
+      reconnectRequired ? 'Reconnect the Facebook Page before retrying.'
+        : rateLimited
+          ? 'Facebook rate limit reached. Wait before retrying.'
+          : 'Facebook rejected the request. Check the Page permissions and media.',
+      response.status >= 500 || response.status === 408,
+      { reconnectRequired, rateLimited },
     );
+  }
+  if (typeof data?.id !== 'string' || !data.id.trim()) {
+    throw new FacebookProviderError('Facebook did not return a publication identifier.', true);
   }
   return data as FacebookPostResponse;
 }
@@ -117,7 +149,7 @@ async function postVideoToFacebook(
   description: string,
   videoUrl: string
 ): Promise<FacebookPostResponse> {
-  const url = `https://graph.facebook.com/${FACEBOOK_GRAPH_API_VERSION}/${pageId}/videos`;
+  const url = `https://graph-video.facebook.com/${FACEBOOK_GRAPH_API_VERSION}/${pageId}/videos`;
 
   const params = new URLSearchParams({
     file_url: videoUrl,
@@ -152,7 +184,7 @@ export async function postToFacebook(
 
   // If media URL exists, choose image or video endpoint
   if (imageUrl) {
-    if (isVideoUrl(imageUrl)) {
+    if (isFacebookVideoUrl(imageUrl)) {
       return await postVideoToFacebook(pageId, pageAccessToken, message || '', imageUrl);
     }
     return await postImageToFacebook(pageId, pageAccessToken, message || '', imageUrl);

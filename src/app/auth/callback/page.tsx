@@ -15,10 +15,6 @@ function CallbackContent() {
 
   useEffect(() => {
     async function handleCallback() {
-      if (process.env.NODE_ENV === "development") {
-        console.log("[auth] oauth callback href:", window.location.href);
-      }
-
       // PKCE: detectSessionInUrl parses the redirect URL and completes the exchange.
       // Give the client a moment to hydrate; then getSession() returns the session.
       let {
@@ -32,10 +28,6 @@ function CallbackContent() {
         const retry = await supabase.auth.getSession();
         session = retry.data.session;
         error = retry.error;
-      }
-
-      if (process.env.NODE_ENV === "development") {
-        console.log("[auth] oauth callback session present?", Boolean(session), error?.message ?? "");
       }
 
       if (error || !session) {

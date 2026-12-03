@@ -1,9 +1,19 @@
 type YouTubeTokenRefreshResponse = {
   access_token: string;
+  refresh_token?: string;
   expires_in: number;
   token_type: string;
   scope?: string;
 };
+
+export class YouTubeRefreshError extends Error {
+  readonly reconnectRequired: boolean;
+  constructor(reconnectRequired: boolean) {
+    super(reconnectRequired ? "YouTube authorization was revoked or expired. Reconnect the channel."
+      : "YouTube could not refresh the connection. Try again shortly.");
+    this.reconnectRequired = reconnectRequired;
+  }
+}
 
 export type YouTubeChannelInfo = {
   id: string;
@@ -57,22 +67,23 @@ export async function refreshYouTubeAccessToken(refreshToken: string) {
     body: params.toString(),
   });
 
-  const data = (await response.json()) as Partial<YouTubeTokenRefreshResponse> & {
+  const data = (await response.json().catch(() => ({}))) as Partial<YouTubeTokenRefreshResponse> & {
     error?: string;
     error_description?: string;
   };
 
   if (!response.ok || data.error) {
-    throw new Error(data.error_description || data.error || 'Failed to refresh YouTube access token');
+    throw new YouTubeRefreshError(data.error === "invalid_grant");
   }
 
-  if (!data.access_token || typeof data.expires_in !== 'number') {
-    throw new Error('Invalid YouTube token refresh response');
+  if (typeof data.access_token !== "string" || !data.access_token || !Number.isFinite(data.expires_in) || !data.expires_in || data.expires_in < 0) {
+    throw new YouTubeRefreshError(false);
   }
 
   return {
     accessToken: data.access_token,
     expiresIn: data.expires_in,
+    refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : undefined,
   };
 }
 

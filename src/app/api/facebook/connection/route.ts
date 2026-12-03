@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
     .order("created_at", { ascending: false });
 
   if (error && error.code !== 'PGRST116') { // PGRST116 = no rows returned
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: "The request could not be completed." }, { status: 500 });
   }
 
   const accounts = (data || []).map((account) => ({
@@ -56,7 +56,7 @@ export async function DELETE(req: NextRequest) {
     .match({ id: accountId, user_id: user.id, platform: PLATFORMS.FACEBOOK });
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: "The request could not be completed." }, { status: 500 });
   }
 
   return NextResponse.json({ success: true });

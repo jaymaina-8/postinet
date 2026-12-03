@@ -26,6 +26,27 @@ test("server credential store verifies owner, platform and destination before to
   assert.match(helper, /source: "legacy_transition"/);
 });
 
+test("Instagram and TikTok credentials use the existing schema before Phase 6A", () => {
+  const helper = source("src/lib/provider-credentials.ts");
+  assert.doesNotMatch(helper, /\b(connected_account_id|credential_id|refresh_expires_at|credential_version)\b/);
+  assert.match(helper, /onConflict: "platform_account_id"/);
+  const rotation = helper.slice(helper.indexOf("export async function rotateProviderCredential"),
+    helper.indexOf("export async function deleteProviderCredential"));
+  assert.match(rotation, /\.eq\("platform_account_id", input.accountRecordId\)/);
+  assert.match(rotation, /\.eq\("user_id", input.userId\)/);
+  assert.match(rotation, /\.eq\("platform", input.platform\)/);
+  assert.match(rotation, /\.select\("platform_account_id"\)/);
+  assert.doesNotMatch(rotation, /upsert/);
+});
+
+test("YouTube reconnect reuses a refresh token only on the verified owned channel", () => {
+  const callback = source("src/app/api/youtube/exchange/route.ts");
+  assert.match(callback, /fetchYouTubeChannel\(tokenResponseData.access_token\)[\s\S]*\.select\('id,refresh_token,connection_status,updated_at'\)\s*\.eq\('user_id', user.id\)\s*\.eq\('platform', PLATFORMS.YOUTUBE\)\s*\.eq\('platform_account_id', channelInfo.id\)/);
+  assert.match(callback, /existingAccount\?\.connection_status !== 'disconnected'/);
+  assert.match(callback, /tokenResponseData.refresh_token \|\| storedRefreshToken/);
+  assert.match(callback, /update\.eq\('updated_at', existingAccount.updated_at\)/);
+});
+
 test("all provider publishing paths use the isolated credential helper", () => {
   for (const path of [
     "src/app/api/facebook/post/route.ts",
@@ -64,9 +85,23 @@ test("migration separates additive backfill, revocation and guarded cleanup", ()
   const cleanup = source("supabase/recovery-proposals/phase-6a/40_optional_legacy_credential_cleanup.sql");
   assert.match(additive, /connected_account_id uuid/);
   assert.match(additive, /foreign key \(connected_account_id\)/);
-  assert.match(backfill, /on conflict \(connected_account_id\) do nothing/i);
-  assert.match(backfill, /on conflict \(platform_account_id\) do nothing/i);
+  assert.match(backfill, /on conflict \(connected_account_id\) do update/i);
+  assert.match(backfill, /on conflict \(platform_account_id\) do update/i);
+  assert.ok(backfill.indexOf("lock table") < backfill.indexOf("create trigger"));
+  assert.ok(backfill.lastIndexOf("create trigger") < backfill.indexOf("-- No writes"));
+  assert.match(backfill, /after insert or update of[^\n]* on public\.connected_accounts/i);
+  assert.match(backfill, /after insert or update of[^\n]* on public\.platform_accounts/i);
   assert.match(boundary, /revoke select, insert, update, delete on public\.connected_accounts, public\.platform_accounts/i);
   assert.match(boundary, /has_column_privilege\('authenticated', 'public\.user_profile', 'is_admin', 'UPDATE'\)/);
   assert.match(cleanup, /raise exception 'Stage G requires separate explicit approval'/);
+});
+
+test("browser delivery flows stay compatible after post write grants are revoked", () => {
+  for (const page of ["create", "generate"]) {
+    const browser = source(`src/app/dashboard/${page}/page.tsx`);
+    assert.match(browser, /fetch\("\/api\/posts\/draft"/);
+    assert.doesNotMatch(browser, /\.from\("posts"\)/);
+  }
+  assert.match(source("src/app/dashboard/generate/page.tsx"), /postId: post\.id/);
+  assert.doesNotMatch(source("src/app/dashboard/history/page.tsx"), /\.select\('\*'\)/);
 });

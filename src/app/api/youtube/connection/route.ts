@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/supabaseAdmin";
 import { PLATFORMS } from "@/lib/platforms";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { fetchYouTubeChannel, refreshYouTubeAccessToken } from "@/lib/youtube/client";
-import { getProviderCredential, rotateProviderCredential } from "@/lib/provider-credentials";
+import { fetchYouTubeChannel, refreshYouTubeAccessToken, YouTubeRefreshError } from "@/lib/youtube/client";
+import { getProviderCredential, updateOwnedYouTubeCredential } from "@/lib/provider-credentials";
 
 export async function GET(req: NextRequest) {
   const supabase = await createSupabaseServerClient();
@@ -30,27 +30,30 @@ export async function GET(req: NextRequest) {
       try {
         const refreshed = await refreshYouTubeAccessToken(credential.refreshToken);
         const channel = await fetchYouTubeChannel(refreshed.accessToken);
-        account.connection_status = "connected";
-        account.token_expires_at = new Date(Date.now() + refreshed.expiresIn * 1000).toISOString();
-        await supabaseAdmin.from("platform_accounts").update({
+        if (channel.id !== account.platform_account_id) throw new Error("YouTube channel mismatch");
+        const expiresAt = new Date(Date.now() + refreshed.expiresIn * 1000).toISOString();
+        await updateOwnedYouTubeCredential(user.id, credential, {
           access_token: refreshed.accessToken,
-          token_expires_at: account.token_expires_at,
+          ...(refreshed.refreshToken ? { refresh_token: refreshed.refreshToken } : {}),
+          token_expires_at: expiresAt,
           connection_status: "connected",
           display_name: channel.title,
           profile_picture_url: channel.thumbnailUrl,
           last_validated_at: new Date().toISOString(),
-        }).eq("id", account.id).eq("user_id", user.id);
-        await rotateProviderCredential({
-          userId: user.id, platform: "youtube", accountKind: "platform_account", accountRecordId: account.id,
-          accessToken: refreshed.accessToken, refreshToken: credential.refreshToken, tokenType: "Bearer",
-          expiresAt: account.token_expires_at,
         });
+        account.connection_status = "connected";
+        account.token_expires_at = expiresAt;
         account.display_name = channel.title;
         account.profile_picture_url = channel.thumbnailUrl;
-      } catch {
-        account.connection_status = "reconnect_required";
-        await supabaseAdmin.from("platform_accounts").update({ connection_status: "reconnect_required" })
-          .eq("id", account.id).eq("user_id", user.id);
+      } catch (error) {
+        if (error instanceof YouTubeRefreshError && error.reconnectRequired) {
+          try {
+            await updateOwnedYouTubeCredential(user.id, credential, { connection_status: "reconnect_required" });
+            account.connection_status = "reconnect_required";
+          } catch {
+            // A newer connection has already replaced this snapshot.
+          }
+        }
       }
     }
   }
@@ -77,7 +80,7 @@ export async function DELETE(req: NextRequest) {
     .match({ id: accountId, user_id: user.id, platform: PLATFORMS.YOUTUBE });
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: "The request could not be completed." }, { status: 500 });
   }
 
   return NextResponse.json({ success: true });

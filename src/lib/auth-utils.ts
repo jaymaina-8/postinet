@@ -22,8 +22,7 @@ export function getRedirectUrl(path: string = "/auth/callback"): string {
       );
     } else if (!base.startsWith("https://")) {
       console.error(
-        "[auth] NEXT_PUBLIC_APP_URL should use HTTPS in production:",
-        base
+        "[auth] NEXT_PUBLIC_APP_URL should use HTTPS in production."
       );
     }
   }
@@ -46,6 +45,16 @@ export function getSafeNext(next: string | null | undefined, fallback: string = 
   if (trimmed.includes("://")) return fallback;
   if (/[\\\u0000-\u001f\u007f]/.test(trimmed)) return fallback;
 
+  // Reject paths that become protocol-relative after decoding or dot normalization.
+  try {
+    const origin = "https://postinet.invalid";
+    const path = decodeURIComponent(trimmed.split(/[?#]/, 1)[0]);
+    const destination = new URL(path, origin);
+    if (path.startsWith("//") || /[\\\u0000-\u001f\u007f]/.test(path) ||
+        destination.origin !== origin || destination.pathname.startsWith("//")) return fallback;
+  } catch {
+    return fallback;
+  }
   return trimmed;
 }
 

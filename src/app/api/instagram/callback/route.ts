@@ -6,12 +6,12 @@ import { validateInstagramOAuthState } from "@/lib/instagram/oauth-state";
 import { INSTAGRAM_OAUTH_COOKIE, instagramOAuthCookieOptions } from "@/lib/instagram/oauth-cookie";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { upsertProviderCredential } from "@/lib/provider-credentials";
+import { validateProviderRedirectUri } from "@/lib/oauth/flow";
 
 export const runtime = "nodejs";
 
 function dashboardRedirect(request: NextRequest, key: string, value: string) {
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim()?.replace(/\/$/, "") || request.nextUrl.origin;
-  const url = new URL("/dashboard/accounts", appUrl);
+  const url = new URL("/dashboard/accounts", request.nextUrl.origin);
   url.searchParams.set(key, value);
   const response = NextResponse.redirect(url);
   response.cookies.set(INSTAGRAM_OAUTH_COOKIE, "", {
@@ -19,15 +19,11 @@ function dashboardRedirect(request: NextRequest, key: string, value: string) {
     maxAge: 0,
     expires: new Date(0),
   });
+  response.headers.set("Cache-Control", "no-store");
   return response;
 }
 
 export async function GET(request: NextRequest) {
-  const error = request.nextUrl.searchParams.get("error");
-  if (error) {
-    return dashboardRedirect(request, "instagram_error", "Authorization was cancelled or denied.");
-  }
-
   try {
     const supabase = await createSupabaseServerClient();
     const { data: { user } } = await supabase.auth.getUser();
@@ -43,11 +39,15 @@ export async function GET(request: NextRequest) {
     if (!stateValid) {
       return dashboardRedirect(request, "instagram_error", "The authorization session is invalid or expired.");
     }
+    if (request.nextUrl.searchParams.has("error")) {
+      return dashboardRedirect(request, "instagram_error", "Authorization was cancelled or denied.");
+    }
 
     const code = request.nextUrl.searchParams.get("code");
     if (!code) return dashboardRedirect(request, "instagram_error", "Missing authorization code.");
 
-    const token = await exchangeInstagramCode(code, config.redirectUri, config.appId, config.appSecret);
+    const redirectUri = validateProviderRedirectUri(config.redirectUri, request.nextUrl.origin, "/api/instagram/callback");
+    const token = await exchangeInstagramCode(code, redirectUri, config.appId, config.appSecret);
     const accounts = await discoverInstagramAccounts(token.access_token);
     if (!accounts.length) {
       return dashboardRedirect(request, "instagram_error", "No authorized Instagram professional accounts were returned.");
@@ -71,6 +71,7 @@ export async function GET(request: NextRequest) {
               : null,
             connected_at: new Date().toISOString(),
             disconnected_at: null,
+            updated_at: new Date().toISOString(),
             last_validated_at: new Date().toISOString(),
           },
           { onConflict: "user_id,platform,platform_account_id" },

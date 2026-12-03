@@ -103,19 +103,29 @@ test("YouTube accepts one upload attempt and quarantines uncertain PUT outcomes"
   }
   let puts = 0;
   let fail = false;
+  const chunkSize = 1024 * 1024;
+  const chunkCount = 32;
+  let bytes = 0;
   t.mock.method(globalThis, "fetch", async (value, init) => {
     const url = String(value);
     if (init?.method === "PUT") {
       puts++;
       if (fail) throw new TypeError("connection reset");
+      assert.ok(init.body instanceof ReadableStream);
+      for await (const chunk of init.body as unknown as AsyncIterable<Uint8Array>) bytes += chunk.byteLength;
       return Response.json({ id: "accepted-video" });
     }
     if (init?.method === "POST") return new Response(null, { headers: { location: "https://www.googleapis.com/resumable" } });
     assert.equal(url, "https://storage.example/video.mp4");
-    return new Response(new Uint8Array([0, 1]), { headers: { "Content-Type": "video/mp4" } });
+    let remaining = chunkCount;
+    return new Response(new ReadableStream<Uint8Array>({ pull(controller) {
+      if (remaining-- > 0) controller.enqueue(new Uint8Array(chunkSize));
+      else controller.close();
+    } }), { headers: { "Content-Type": "video/mp4", "Content-Length": String(chunkSize * chunkCount) } });
   });
   const input = { accessToken: "mock", title: "Example", visibility: "private" as const, mediaUrl: "https://storage.example/video.mp4" };
   assert.deepEqual(await uploadYouTubeVideo(input), { videoId: "accepted-video" });
+  assert.equal(bytes, 32 * 1024 * 1024);
   fail = true;
   await assert.rejects(uploadYouTubeVideo(input), YouTubeUploadUncertain);
   assert.equal(puts, 2);

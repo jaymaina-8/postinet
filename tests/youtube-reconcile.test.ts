@@ -8,6 +8,7 @@ test("YouTube outcome and feed previews handle missing and terminal provider dat
   for (const [processing, upload, status] of [
     [null, "uploaded", "publishing"], [null, null, "publishing"], ["processing", "uploaded", "publishing"],
     [null, "processed", "published"], ["succeeded", "uploaded", "published"],
+    ["processing", "processed", "publishing"],
     ["failed", "uploaded", "failed"], ["succeeded", "rejected", "failed"],
   ]) assert.equal(youtubeOutcome(processing, upload), status);
   assert.equal(previewImage({ platform: "youtube", media_url: "video.mp4" }), undefined);
@@ -18,7 +19,8 @@ test("YouTube outcome and feed previews handle missing and terminal provider dat
 
 test("accepted uploads reconcile even with an empty scheduling queue", () => {
   const cron = readFileSync(new URL("../src/app/api/cron/publish-scheduled/route.ts", import.meta.url), "utf8");
-  assert.ok(cron.indexOf("await reconcileYouTube(post)") < cron.indexOf("if (!scheduledPosts"));
+  assert.match(cron, /await reconcileYouTube\(post\)/);
+  assert.ok(cron.indexOf("const maintenance = Promise.allSettled") < cron.indexOf("await findDue()"));
   assert.match(cron, /youtube_video_id\.not\.is\.null/);
   const publish = readFileSync(new URL("../src/app/api/youtube/post/route.ts", import.meta.url), "utf8");
   assert.ok(publish.indexOf("youtubeVideoId(post)") < publish.indexOf("await uploadYouTubeVideo"));
@@ -40,6 +42,7 @@ test("reconciliation claims once, refreshes destination token, waits for Shorts 
   let refreshCalls = 0;
   const mock = {
     from(table: string) {
+      assert.notEqual(table, "platform_account_credentials", "A stale mirror must never override the live YouTube parent");
       const row = table === "posts" ? post : account;
       const filters: Array<() => boolean> = [];
       let changes: unknown;
@@ -105,9 +108,13 @@ test("reconciliation claims once, refreshes destination token, waits for Shorts 
 
     processing = "succeeded";
     temporary = true;
+    await assert.rejects(reconcileYouTube(structuredClone(post), { manual: true }), /quota/);
+    assert.equal(post.provider_receipt.youtube.thumbnailStatus, "waiting");
+    assert.equal(thumbnailCalls, 0);
     await reconcileYouTube(structuredClone(post), { manual: true });
     assert.equal(post.status, "published");
     assert.equal(post.provider_receipt.youtube.thumbnailStatus, "failed");
+    assert.doesNotMatch(post.provider_receipt.youtube.thumbnailError, /Channel lacks thumbnail permission/);
     assert.equal(post.provider_receipt.youtube.visibility, "private");
     failThumbnail = false;
     await reconcileYouTube(structuredClone(post), { manual: true, retry: true });

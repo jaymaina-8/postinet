@@ -32,12 +32,25 @@ export async function validateThumbnail(bytes: Buffer, mime: string) {
 
 export class YouTubeUploadUncertain extends Error {}
 
+export class YouTubeUploadRejected extends Error {
+  readonly httpStatus: number;
+
+  constructor(httpStatus: number) {
+    super(httpStatus === 401 ? "Reconnect the YouTube channel before retrying."
+      : httpStatus === 429 ? "YouTube rate limit reached. Wait before retrying."
+      : httpStatus === 400 ? "YouTube rejected the video or its metadata. Review them before retrying."
+      : "YouTube could not upload this video. Check the connection and video before retrying.");
+    this.httpStatus = httpStatus;
+  }
+}
+
 type UploadInput = {
   accessToken: string;
   title: string;
   description?: string | null;
   visibility: 'public' | 'unlisted' | 'private';
   mediaUrl: string;
+  signal?: AbortSignal;
 };
 
 type UploadResult = {
@@ -80,7 +93,7 @@ export async function setYouTubeThumbnail(input: { accessToken: string; videoId:
     const fallback = response.status === 403 ? 'The channel may lack permission to set custom thumbnails.'
       : response.status === 429 ? 'YouTube thumbnail rate limit reached. Try again later.'
       : `YouTube thumbnail upload failed (${response.status}).`;
-    throw new Error(data?.error?.message || fallback);
+    throw new Error(fallback);
   }
   if (!Array.isArray(data?.items) || !data.items.some((item: any) =>
     Object.values(item || {}).some((thumbnail: any) => typeof thumbnail?.url === 'string'))) {
@@ -89,8 +102,8 @@ export async function setYouTubeThumbnail(input: { accessToken: string; videoId:
   return data.items;
 }
 
-async function fetchMediaStream(mediaUrl: string) {
-  const response = await fetch(mediaUrl);
+async function fetchMediaStream(mediaUrl: string, signal?: AbortSignal) {
+  const response = await fetch(mediaUrl, { signal, redirect: 'error' });
   if (!response.ok || !response.body) {
     throw new Error('Failed to fetch video from storage');
   }
@@ -121,6 +134,7 @@ export async function uploadYouTubeVideo(input: UploadInput): Promise<UploadResu
     'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',
     {
       method: 'POST',
+      signal: input.signal ? AbortSignal.any([input.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
       headers: {
         Authorization: `Bearer ${input.accessToken}`,
         'Content-Type': 'application/json; charset=UTF-8',
@@ -131,8 +145,7 @@ export async function uploadYouTubeVideo(input: UploadInput): Promise<UploadResu
   );
 
   if (!initResponse.ok) {
-    const errorBody = await initResponse.json().catch(() => ({}));
-    throw new Error(errorBody?.error?.message || 'Failed to initialize YouTube upload');
+    throw new YouTubeUploadRejected(initResponse.status);
   }
 
   const uploadUrl = initResponse.headers.get('location');
@@ -140,7 +153,7 @@ export async function uploadYouTubeVideo(input: UploadInput): Promise<UploadResu
     throw new Error('Missing YouTube resumable upload URL');
   }
 
-  const { stream, contentLength, contentType } = await fetchMediaStream(input.mediaUrl);
+  const { stream, contentLength, contentType } = await fetchMediaStream(input.mediaUrl, input.signal);
   console.log('[YouTube Upload] init', {
     contentType,
     contentLength,
@@ -150,6 +163,7 @@ export async function uploadYouTubeVideo(input: UploadInput): Promise<UploadResu
     uploadUrl,
     {
       method: 'PUT',
+      signal: input.signal,
       headers: {
         Authorization: `Bearer ${input.accessToken}`,
         'Content-Type': contentType,
@@ -165,12 +179,12 @@ export async function uploadYouTubeVideo(input: UploadInput): Promise<UploadResu
     throw new YouTubeUploadUncertain('Upload outcome unknown. Check YouTube Studio before retrying.');
   }
   if (!uploadResponse.ok) {
-    throw new Error(result?.error?.message || 'Failed to upload YouTube video');
+    throw new YouTubeUploadRejected(uploadResponse.status);
   }
 
-  if (!result?.id) {
+  if (typeof result?.id !== 'string' || !result.id.trim()) {
     throw new YouTubeUploadUncertain('YouTube accepted the upload without a video ID. Check YouTube Studio.');
   }
 
-  return { videoId: result.id as string };
+  return { videoId: result.id };
 }

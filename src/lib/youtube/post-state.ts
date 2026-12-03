@@ -1,6 +1,6 @@
 export function youtubeOutcome(processing: string | null, upload: string | null) {
   if (["failed", "terminated"].includes(processing) || ["failed", "rejected", "deleted"].includes(upload)) return "failed";
-  if (processing === "succeeded" || upload === "processed") return "published";
+  if (processing === "succeeded" || (!processing && upload === "processed")) return "published";
   return "publishing";
 }
 

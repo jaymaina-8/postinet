@@ -6,7 +6,7 @@ export class TikTokProviderError extends Error {
   constructor(message: string, input: { code?: string | null; status?: number; ambiguous?: boolean } = {}) {
     super(message); this.name = "TikTokProviderError"; this.code = input.code ?? null; this.status = input.status ?? 500;
     this.rateLimited = this.status === 429 || this.code === "rate_limit_exceeded";
-    this.reconnectRequired = this.status === 401 || ["access_token_invalid", "access_token_expired", "scope_not_authorized"].includes(this.code || "");
+    this.reconnectRequired = this.status === 401 || ["invalid_grant", "access_token_invalid", "access_token_expired", "scope_not_authorized"].includes(this.code || "");
     this.ambiguous = input.ambiguous ?? false;
   }
 }
@@ -28,7 +28,7 @@ async function api<T>(path: string, accessToken: string, body?: unknown, ambiguo
       headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json; charset=UTF-8" }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    return await parse<T>(response, ambiguous && response.status >= 500);
+    return await parse<T>(response, ambiguous && (response.status >= 500 || response.status === 408));
   } catch (error) {
     if (error instanceof TikTokProviderError) throw error;
     throw new TikTokProviderError("The TikTok request outcome is unknown", { ambiguous });
@@ -36,13 +36,29 @@ async function api<T>(path: string, accessToken: string, body?: unknown, ambiguo
 }
 
 export type TikTokTokens = { access_token: string; refresh_token: string; open_id: string; scope: string; expires_in: number; refresh_expires_in: number; token_type?: string };
+async function parseTokens(response: Response): Promise<TikTokTokens> {
+  const body = await response.json().catch(() => ({})) as (Partial<TikTokTokens> & { error?: string | { code?: string } }) | null;
+  const code = typeof body?.error === "string" ? body.error : body?.error?.code;
+  if (!response.ok || (code && code !== "ok")) {
+    throw new TikTokProviderError("TikTok authorization could not be completed.", {
+      status: response.status, code: code === "invalid_grant" ? code : null,
+    });
+  }
+  if (typeof body?.access_token !== "string" || !body.access_token ||
+      typeof body.refresh_token !== "string" || !body.refresh_token ||
+      typeof body.open_id !== "string" || !body.open_id || typeof body.scope !== "string" ||
+      !Number.isFinite(body.expires_in) || !body.expires_in || body.expires_in < 0) {
+    throw new TikTokProviderError("TikTok returned incomplete credentials.");
+  }
+  return body as TikTokTokens;
+}
 export async function exchangeTikTokCode(code: string, input: { clientKey: string; clientSecret: string; redirectUri: string }) {
   const response = await fetch(`${TIKTOK_API_BASE}/v2/oauth/token/`, { method: "POST", signal: AbortSignal.timeout(15_000), headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: new URLSearchParams({ client_key: input.clientKey, client_secret: input.clientSecret, code, grant_type: "authorization_code", redirect_uri: input.redirectUri }) });
-  return parse<TikTokTokens>(response);
+  return parseTokens(response);
 }
 export async function refreshTikTokToken(refreshToken: string, input: { clientKey: string; clientSecret: string }) {
   const response = await fetch(`${TIKTOK_API_BASE}/v2/oauth/token/`, { method: "POST", signal: AbortSignal.timeout(15_000), headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: new URLSearchParams({ client_key: input.clientKey, client_secret: input.clientSecret, refresh_token: refreshToken, grant_type: "refresh_token" }) });
-  return parse<TikTokTokens>(response);
+  return parseTokens(response);
 }
 export async function getTikTokUser(accessToken: string) {
   return api<{ data: { user: { open_id: string; union_id?: string; display_name?: string; avatar_url?: string } } }>("/v2/user/info/?fields=open_id,union_id,display_name,avatar_url", accessToken);

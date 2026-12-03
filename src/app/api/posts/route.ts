@@ -14,7 +14,8 @@ export async function GET(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url);
-    const status = searchParams.get('status'); // 'draft', 'scheduled', 'published'
+    const requestedStatus = searchParams.get('status');
+    const status = requestedStatus === 'posted' ? 'published' : requestedStatus;
 
     let query = supabaseAdmin
       .from('posts')
@@ -22,13 +23,11 @@ export async function GET(req: NextRequest) {
       .eq('user_id', user.id)
       .order('created_at', { ascending: false });
 
-    // Filter by status
-    if (status === 'draft') {
-      query = query.is('posted_at', null).is('scheduled_at', null);
-    } else if (status === 'scheduled') {
-      query = query.not('scheduled_at', 'is', null).is('posted_at', null);
-    } else if (status === 'published' || status === 'posted') {
-      query = query.not('posted_at', 'is', null);
+    if (status) {
+      if (!['draft', 'scheduled', 'publishing', 'uploading', 'published', 'failed', 'cancelled'].includes(status)) {
+        return NextResponse.json({ error: 'Unknown post status.' }, { status: 400 });
+      }
+      query = query.eq('status', status);
     }
 
     const { data: posts, error } = await query;
@@ -37,26 +36,11 @@ export async function GET(req: NextRequest) {
       throw error;
     }
 
-    // Determine status for each post
-    const postsWithStatus = posts?.map(post => {
-      let postStatus = 'draft';
-      if (post.posted_at) {
-        postStatus = 'published';
-      } else if (post.scheduled_at) {
-        postStatus = 'scheduled';
-      }
-
-      return {
-        ...post,
-        status: postStatus,
-      };
-    }) || [];
-
-    return NextResponse.json({ posts: postsWithStatus });
+    return NextResponse.json({ posts: posts ?? [] });
   } catch (error: any) {
-    console.error('Error fetching posts:', error);
+    console.error('Error fetching posts:');
     return NextResponse.json(
-      { error: error.message || 'Failed to fetch posts' },
+      { error: 'Failed to fetch posts' },
       { status: 500 }
     );
   }

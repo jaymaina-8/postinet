@@ -23,10 +23,15 @@ export async function GET(request: NextRequest) {
   }
   const url = new URL(`https://graph.facebook.com/v18.0/${encodeURIComponent(account.facebook_page_id)}/picture`);
   url.searchParams.set("type", "normal");
-  url.searchParams.set("access_token", credential.accessToken);
-  const image = await fetch(url, { redirect: "follow" });
-  if (!image.ok || !image.body) return NextResponse.json({ error: "Picture unavailable" }, { status: 502 });
+  const image = await fetch(url, {
+    headers: { Authorization: `Bearer ${credential.accessToken}` },
+    redirect: "follow", signal: AbortSignal.timeout(8_000),
+  }).catch(() => null);
+  const type = image?.headers.get("content-type")?.split(";")[0];
+  if (!image?.ok || !image.body || !type || !["image/jpeg", "image/png", "image/webp", "image/gif"].includes(type)) {
+    return NextResponse.json({ error: "Picture unavailable" }, { status: 502 });
+  }
   return new NextResponse(image.body, {
-    headers: { "Content-Type": image.headers.get("content-type") || "image/jpeg", "Cache-Control": "private, max-age=3600" },
+    headers: { "Content-Type": type, "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff" },
   });
 }

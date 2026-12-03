@@ -1,6 +1,9 @@
+import { boundedBody, limitApi } from "@/lib/api-limits";
 import { NextRequest, NextResponse } from 'next/server';
 import supabaseAdmin from '@/lib/supabaseAdmin';
 import { PLATFORMS, isValidPlatform } from '@/lib/platforms';
+import { canRetryPublication } from '@/lib/publication-status';
+import { parseScheduledInstant, scheduleLeadTimeMs } from '@/lib/schedule-time';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 
 // GET: Fetch scheduled posts for the user
@@ -14,7 +17,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const fields = 'id, content, title, description, media_url, media_type, media_items, provider_receipt, provider_status, platform, platform_account_id, scheduled_at, status, error_message, visibility, youtube_video_id, provider_post_id, platform_post_id, yt_upload_type, yt_processing_status, yt_upload_status, yt_failure_reason';
+    const fields = 'id, content, title, description, media_url, media_type, media_items, provider_receipt, provider_status, provider_container_id, published_once, platform, platform_account_id, scheduled_at, updated_at, status, error_message, visibility, youtube_video_id, provider_post_id, platform_post_id, yt_upload_type, yt_processing_status, yt_upload_status, yt_failure_reason';
     const fetchScheduled = (projection: string) => supabaseAdmin
       .from('posts')
       .select(projection)
@@ -32,9 +35,9 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({ scheduledPosts });
   } catch (error: any) {
-    console.error('Error fetching scheduled posts:', error);
+    console.error('Error fetching scheduled posts:');
     return NextResponse.json(
-      { error: error.message || 'Failed to fetch scheduled posts' },
+      { error: 'Failed to fetch scheduled posts' },
       { status: 500 }
     );
   }
@@ -57,7 +60,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = await req.json();
+    const limited = limitApi("schedule", user.id, 30);
+    if (limited) return limited;
+    const body = await boundedBody(req, 128 * 1024)
+      .then((bytes) => JSON.parse(new TextDecoder().decode(bytes))).catch(() => null);
+    if (!body || typeof body !== 'object') return NextResponse.json({ error: 'Invalid schedule request.' }, { status: 400 });
     const scheduledAtInput = body.scheduled_at ?? body.scheduledAt;
     const { postId, platform = PLATFORMS.FACEBOOK } = body;
 
@@ -77,27 +84,20 @@ export async function POST(req: NextRequest) {
     }
 
     // Validate scheduledAt is valid and in the future
-    const scheduledDate = new Date(scheduledAtInput);
-    if (Number.isNaN(scheduledDate.getTime())) {
+    const scheduledDate = parseScheduledInstant(scheduledAtInput);
+    if (!scheduledDate) {
       return NextResponse.json(
-        { error: 'scheduled_at must be a valid timestamp' },
+        { error: 'scheduled_at must be a valid ISO timestamp with an explicit time zone' },
         { status: 400 }
       );
     }
 
     const scheduledAtUtc = scheduledDate.toISOString();
-    const minScheduleTime = Date.now() + 2 * 60 * 1000;
-    if (scheduledDate.getTime() < minScheduleTime) {
-      return NextResponse.json(
-        { error: 'Scheduled time must be at least 2 minutes in the future' },
-        { status: 400 }
-      );
-    }
 
     // Verify the post belongs to the user
     const { data: post, error: postError } = await supabaseAdmin
       .from('posts')
-      .select('id, user_id, platform, platform_account_id')
+      .select('id, user_id, platform, platform_account_id, status, scheduled_at, updated_at, published_once, provider_status, provider_post_id, platform_post_id, youtube_video_id')
       .eq('id', postId)
       .eq('user_id', user.id)
       .single();
@@ -109,6 +109,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (post.platform !== platform) {
+      return NextResponse.json({ error: 'Post platform does not match its destination' }, { status: 409 });
+    }
+    if (body.expectedUpdatedAt !== undefined && (post.status !== 'scheduled' || body.expectedUpdatedAt !== post.updated_at)) {
+      return NextResponse.json({ error: 'The schedule has changed. Refresh Calendar before rescheduling.' }, { status: 409 });
+    }
+    if (post.scheduled_at && Date.parse(post.scheduled_at) === Date.parse(scheduledAtUtc) &&
+        ['scheduled', 'publishing', 'published'].includes(post.status)) {
+      return NextResponse.json({ scheduledPost: post });
+    }
+    if (post.status === 'failed' && !canRetryPublication(post)) {
+      return NextResponse.json({ error: 'Review the previous publication in History before rescheduling.' }, { status: 409 });
+    }
+    if (scheduledDate.getTime() < Date.now() + scheduleLeadTimeMs) {
+      return NextResponse.json({ error: 'Scheduled time must be at least 2 minutes in the future' }, { status: 400 });
+    }
     let platformAccountId = post.platform_account_id;
 
     if (platform === PLATFORMS.FACEBOOK) {
@@ -200,13 +216,14 @@ export async function POST(req: NextRequest) {
 
     const nowIso = new Date().toISOString();
 
-    const { data: scheduledPost, error: scheduleError } = await supabaseAdmin
+    const scheduleUpdate = supabaseAdmin
       .from('posts')
       .update({
         scheduled_at: scheduledAtUtc,
         platform,
         platform_account_id: platformAccountId,
         status: 'scheduled',
+        provider_status: null,
         published_once: false,
         published_at: null,
         error_message: null,
@@ -214,10 +231,13 @@ export async function POST(req: NextRequest) {
       })
       .eq('id', postId)
       .eq('user_id', user.id)
+      .eq('platform', post.platform)
       .eq('platform_account_id', platformAccountId || '')
       .eq('published_once', false)
       .is('provider_post_id', null).is('youtube_video_id', null).is('platform_post_id', null)
-      .in('status', ['draft', 'scheduled', 'cancelled', 'failed'])
+      .in('status', body.expectedUpdatedAt === undefined ? ['draft', 'scheduled', 'cancelled', 'failed'] : ['scheduled']);
+    const { data: scheduledPost, error: scheduleError } = await (post.updated_at
+      ? scheduleUpdate.eq('updated_at', post.updated_at) : scheduleUpdate.is('updated_at', null))
       .select()
       .maybeSingle();
 
@@ -230,9 +250,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ scheduledPost });
   } catch (error: any) {
-    console.error('Error scheduling post:', error);
+    console.error('Error scheduling post:');
     return NextResponse.json(
-      { error: error.message || 'Failed to schedule post' },
+      { error: 'Failed to schedule post' },
       { status: 500 }
     );
   }
@@ -262,14 +282,16 @@ export async function DELETE(req: NextRequest) {
     const nowIso = new Date().toISOString();
 
     // Update status to cancelled
-    const { data, error } = await supabaseAdmin
+    const version = searchParams.get('version');
+    const cancellation = supabaseAdmin
       .from('posts')
       .update({ status: 'cancelled', updated_at: nowIso })
       .eq('id', scheduledPostId)
       .eq('user_id', user.id)
       .eq('status', 'scheduled')
-      .select()
-      .single();
+      .eq('published_once', false).is('provider_post_id', null).is('platform_post_id', null).is('youtube_video_id', null);
+    const { data, error } = await (version === '' ? cancellation.is('updated_at', null) :
+      version === null ? cancellation : cancellation.eq('updated_at', version)).select('id').maybeSingle();
 
     if (error) {
       throw error;
@@ -277,16 +299,16 @@ export async function DELETE(req: NextRequest) {
 
     if (!data) {
       return NextResponse.json(
-        { error: 'Scheduled post not found' },
-        { status: 404 }
+        { error: 'The schedule has changed or publishing has started. Refresh Calendar.' },
+        { status: 409 }
       );
     }
 
     return NextResponse.json({ success: true });
   } catch (error: any) {
-    console.error('Error cancelling scheduled post:', error);
+    console.error('Error cancelling scheduled post:');
     return NextResponse.json(
-      { error: error.message || 'Failed to cancel scheduled post' },
+      { error: 'Failed to cancel scheduled post' },
       { status: 500 }
     );
   }

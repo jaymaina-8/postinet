@@ -12,7 +12,7 @@ export type ProviderCredential = {
   accessToken: string;
   refreshToken: string | null;
   expiresAt: string | number | null;
-  refreshExpiresAt: string | null;
+  updatedAt: string | null;
   scopes: string[];
   source: "server_only" | "legacy_transition";
 };
@@ -27,7 +27,6 @@ type CredentialWrite = {
   tokenType?: string | null;
   scopes?: string[];
   expiresAt?: string | null;
-  refreshExpiresAt?: string | null;
 };
 
 function safeCredentialError(message: string): Error {
@@ -75,38 +74,15 @@ export async function getProviderCredential(input: {
   destinationId: string;
 }): Promise<ProviderCredential> {
   const owned = await resolveOwnedAccount(input.userId, input.platform, input.destinationId);
-  const parentColumn = owned.kind === "connected_account" ? "connected_account_id" : "platform_account_id";
-  const { data: isolated } = await supabaseAdmin
-    .from("platform_account_credentials")
-    .select("access_token,refresh_token,expires_at,refresh_expires_at,scopes")
-    .eq(parentColumn, owned.record.id)
-    .eq("user_id", input.userId)
-    .eq("platform", input.platform)
-    .maybeSingle();
-
-  if (isolated?.access_token) {
-    return {
-      accountKind: owned.kind,
-      accountRecordId: owned.record.id,
-      destinationId: input.destinationId,
-      accessToken: isolated.access_token,
-      refreshToken: isolated.refresh_token || null,
-      expiresAt: isolated.expires_at || null,
-      refreshExpiresAt: isolated.refresh_expires_at || null,
-      scopes: isolated.scopes || [],
-      source: "server_only",
-    };
-  }
-
-  // Temporary Stage D compatibility. Remove only after the completeness query
-  // passes and the credential cutover has been verified in production.
+  // Facebook and YouTube retain one authoritative writer during rollout.
   if (input.platform === "facebook") {
     const { data } = await supabaseAdmin
       .from("connected_accounts")
-      .select("facebook_page_access_token,expires_at")
+      .select("facebook_page_access_token,expires_at,updated_at")
       .eq("id", owned.record.id)
       .eq("user_id", input.userId)
       .eq("platform", "facebook")
+      .eq("facebook_page_id", input.destinationId)
       .maybeSingle();
     if (data?.facebook_page_access_token) {
       return {
@@ -116,7 +92,7 @@ export async function getProviderCredential(input: {
         accessToken: data.facebook_page_access_token,
         refreshToken: null,
         expiresAt: data.expires_at || null,
-        refreshExpiresAt: null,
+        updatedAt: data.updated_at ?? null,
         scopes: [],
         source: "legacy_transition",
       };
@@ -126,12 +102,14 @@ export async function getProviderCredential(input: {
   if (input.platform === "youtube") {
     const { data } = await supabaseAdmin
       .from("platform_accounts")
-      .select("access_token,refresh_token,token_expires_at")
+      .select("access_token,refresh_token,token_expires_at,updated_at,connection_status")
       .eq("id", owned.record.id)
       .eq("user_id", input.userId)
       .eq("platform", "youtube")
+      .eq("platform_account_id", input.destinationId)
       .maybeSingle();
-    if (data?.access_token || data?.refresh_token) {
+    if (data && (!data.connection_status || data.connection_status === "connected") &&
+        (data.access_token || data.refresh_token)) {
       return {
         accountKind: owned.kind,
         accountRecordId: owned.record.id,
@@ -139,9 +117,32 @@ export async function getProviderCredential(input: {
         accessToken: data.access_token || "",
         refreshToken: data.refresh_token || null,
         expiresAt: data.token_expires_at || null,
-        refreshExpiresAt: null,
+        updatedAt: data.updated_at ?? null,
         scopes: [],
         source: "legacy_transition",
+      };
+    }
+  }
+
+  if (input.platform === "instagram" || input.platform === "tiktok") {
+    const { data: isolated } = await supabaseAdmin
+      .from("platform_account_credentials")
+      .select("access_token,refresh_token,expires_at,scopes,updated_at")
+      .eq("platform_account_id", owned.record.id)
+      .eq("user_id", input.userId)
+      .eq("platform", input.platform)
+      .maybeSingle();
+    if (isolated?.access_token) {
+      return {
+        accountKind: owned.kind,
+        accountRecordId: owned.record.id,
+        destinationId: input.destinationId,
+        accessToken: isolated.access_token,
+        refreshToken: isolated.refresh_token || null,
+        expiresAt: isolated.expires_at || null,
+        updatedAt: isolated.updated_at ?? null,
+        scopes: isolated.scopes || [],
+        source: "server_only",
       };
     }
   }
@@ -150,9 +151,13 @@ export async function getProviderCredential(input: {
 }
 
 export async function upsertProviderCredential(input: CredentialWrite): Promise<boolean> {
-  const parentColumn = input.accountKind === "connected_account" ? "connected_account_id" : "platform_account_id";
+  if (input.platform === "facebook" || input.platform === "youtube") {
+    // Their parent-row write is mirrored transactionally by the proposed database trigger.
+    return false;
+  }
+  if (input.accountKind !== "platform_account") throw safeCredentialError("Provider credential storage failed.");
   const payload = {
-    [parentColumn]: input.accountRecordId,
+    platform_account_id: input.accountRecordId,
     user_id: input.userId,
     platform: input.platform,
     access_token: input.accessToken,
@@ -160,20 +165,19 @@ export async function upsertProviderCredential(input: CredentialWrite): Promise<
     token_type: input.tokenType ?? null,
     scopes: input.scopes ?? [],
     expires_at: input.expiresAt ?? null,
-    refresh_expires_at: input.refreshExpiresAt ?? null,
     updated_at: new Date().toISOString(),
   };
   const { error } = await supabaseAdmin
     .from("platform_account_credentials")
-    .upsert(payload, { onConflict: parentColumn });
+    .upsert(payload, { onConflict: "platform_account_id" });
   if (!error) return true;
-  if (input.platform === "facebook" || input.platform === "youtube") return false;
   throw safeCredentialError("Provider credential storage failed.");
 }
 
-export async function rotateProviderCredential(input: CredentialWrite): Promise<boolean> {
-  const parentColumn = input.accountKind === "connected_account" ? "connected_account_id" : "platform_account_id";
-  const { data, error } = await supabaseAdmin
+export async function rotateProviderCredential(input: CredentialWrite & { expectedUpdatedAt: string | null }): Promise<boolean> {
+  if (input.platform === "facebook" || input.platform === "youtube") return false;
+  if (input.accountKind !== "platform_account") throw safeCredentialError("Provider credential rotation failed.");
+  const update = supabaseAdmin
     .from("platform_account_credentials")
     .update({
       access_token: input.accessToken,
@@ -181,33 +185,71 @@ export async function rotateProviderCredential(input: CredentialWrite): Promise<
       token_type: input.tokenType ?? null,
       scopes: input.scopes ?? [],
       expires_at: input.expiresAt ?? null,
-      refresh_expires_at: input.refreshExpiresAt ?? null,
       updated_at: new Date().toISOString(),
     })
-    .eq(parentColumn, input.accountRecordId)
-    .eq("user_id", input.userId)
-    .eq("platform", input.platform)
-    .select("credential_id")
-    .maybeSingle();
-  if (!error && data) return true;
-  if (input.platform === "facebook" || input.platform === "youtube") return false;
-  return upsertProviderCredential(input);
-}
-
-export async function deleteProviderCredential(input: {
-  userId: string;
-  platform: ProviderPlatform;
-  accountKind: AccountKind;
-  accountRecordId: string;
-}) {
-  const parentColumn = input.accountKind === "connected_account" ? "connected_account_id" : "platform_account_id";
-  const { error } = await supabaseAdmin
-    .from("platform_account_credentials")
-    .delete()
-    .eq(parentColumn, input.accountRecordId)
+    .eq("platform_account_id", input.accountRecordId)
     .eq("user_id", input.userId)
     .eq("platform", input.platform);
-  if (error && input.platform !== "facebook" && input.platform !== "youtube") {
-    throw safeCredentialError("Provider credential removal failed.");
+  const guarded = input.expectedUpdatedAt === null ? update.is("updated_at", null) : update.eq("updated_at", input.expectedUpdatedAt);
+  const { data, error } = await guarded.select("platform_account_id").maybeSingle();
+  if (!error && data) return true;
+  throw safeCredentialError("Provider connection changed during refresh. Try again.");
+}
+
+export async function updateOwnedYouTubeCredential(
+  userId: string, credential: ProviderCredential, changes: {
+    access_token?: string; refresh_token?: string; token_expires_at?: string; connection_status?: "connected" | "reconnect_required";
+    display_name?: string; profile_picture_url?: string | null; last_validated_at?: string;
+  },
+) {
+  if (credential.accountKind !== "platform_account" || credential.source !== "legacy_transition") {
+    throw safeCredentialError("YouTube account is unavailable.");
   }
+  const update = supabaseAdmin.from("platform_accounts").update({ ...changes, updated_at: new Date().toISOString() })
+    .eq("id", credential.accountRecordId).eq("user_id", userId).eq("platform", "youtube")
+    .eq("platform_account_id", credential.destinationId);
+  const guarded = credential.updatedAt === null ? update.is("updated_at", null) : update.eq("updated_at", credential.updatedAt);
+  const { data, error } = await guarded.select("updated_at").maybeSingle();
+  if (error || !data) throw safeCredentialError("YouTube connection changed during refresh. Try again.");
+  return data.updated_at ?? null;
+}
+
+export async function claimTikTokCredentialRefresh(userId: string, credential: ProviderCredential) {
+  // Token refresh has a 15-second timeout. Reserve a short interval in the
+  // existing row so concurrent server instances don't both rotate the token.
+  const now = Date.now();
+  if (credential.updatedAt && now - Date.parse(credential.updatedAt) < 30_000) {
+    throw safeCredentialError("TikTok credentials are being refreshed. Try again shortly.");
+  }
+  const update = supabaseAdmin.from("platform_account_credentials").update({ updated_at: new Date(now).toISOString() })
+    .eq("platform_account_id", credential.accountRecordId).eq("user_id", userId).eq("platform", "tiktok");
+  const guarded = credential.updatedAt === null ? update.is("updated_at", null) : update.eq("updated_at", credential.updatedAt);
+  const { data, error } = await guarded.select("updated_at").maybeSingle();
+  if (error || !data?.updated_at) throw safeCredentialError("TikTok connection changed during refresh. Try again.");
+  return data.updated_at as string;
+}
+
+export async function disconnectIsolatedProvider(userId: string, platform: "instagram" | "tiktok", accountId: string) {
+  const current = await supabaseAdmin.from("platform_accounts").select("updated_at")
+    .eq("id", accountId).eq("user_id", userId).eq("platform", platform).maybeSingle();
+  if (current.error) throw safeCredentialError("Could not check the connection.");
+  if (!current.data) return false;
+  const credential = await supabaseAdmin.from("platform_account_credentials").select("updated_at")
+    .eq("platform_account_id", accountId).eq("user_id", userId).eq("platform", platform).maybeSingle();
+  if (credential.error) throw safeCredentialError("Could not check the connection.");
+  const now = new Date().toISOString();
+  const update = supabaseAdmin.from("platform_accounts").update({ connection_status: "disconnected", disconnected_at: now,
+    updated_at: now, token_type: null, token_expires_at: null, granted_scopes: [], publishing_capabilities: {},
+  }).eq("id", accountId).eq("user_id", userId).eq("platform", platform);
+  const version = current.data.updated_at;
+  const changed = await (version == null ? update.is("updated_at", null) : update.eq("updated_at", version)).select("id").maybeSingle();
+  if (changed.error || !changed.data) throw safeCredentialError("The connection changed. Refresh and try again.");
+  if (credential.data) {
+    const remove = supabaseAdmin.from("platform_account_credentials").delete()
+      .eq("platform_account_id", accountId).eq("user_id", userId).eq("platform", platform);
+    const tokenVersion = credential.data.updated_at;
+    const { error } = await (tokenVersion == null ? remove.is("updated_at", null) : remove.eq("updated_at", tokenVersion));
+    if (error) throw safeCredentialError("Disconnected, but credential cleanup failed. Try disconnecting again.");
+  }
+  return true;
 }
