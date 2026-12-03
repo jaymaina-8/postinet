@@ -18,7 +18,7 @@ export function PasswordInput({
   className,
   ...props
 }: PasswordInputProps) {
-  const [show, setShow] = useState(true);
+  const [show, setShow] = useState(false);
 
   return (
     <div className={cn("space-y-2", containerClassName)}>

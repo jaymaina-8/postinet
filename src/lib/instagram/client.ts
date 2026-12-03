@@ -37,9 +37,9 @@ export class InstagramProviderError extends Error {
 }
 
 async function parseResponse<T>(response: Response): Promise<T> {
-  const body = (await response.json().catch(() => ({}))) as T & MetaErrorBody;
-  if (!response.ok || body.error) {
-    const error = body.error;
+  const body = (await response.json().catch(() => null)) as (T & MetaErrorBody) | null;
+  if (!response.ok || body?.error) {
+    const error = body?.error;
     throw new InstagramProviderError(error?.message || `Meta request failed (${response.status})`, {
       code: error?.code,
       subcode: error?.error_subcode,
@@ -47,13 +47,14 @@ async function parseResponse<T>(response: Response): Promise<T> {
       rateLimited: response.status === 429 || error?.code === 4 || error?.code === 80002,
     });
   }
+  if (!body) throw new Error("Meta returned an incomplete response.");
   return body;
 }
 
 export async function instagramGraphRequest<T>(
   path: string,
   accessToken: string,
-  init: { method?: "GET" | "POST"; params?: Record<string, string> } = {},
+  init: { method?: "GET" | "POST"; params?: Record<string, string>; signal?: AbortSignal } = {},
 ) {
   const url = new URL(`${INSTAGRAM_GRAPH_BASE}/${path.replace(/^\//, "")}`);
   const params = new URLSearchParams(init.params);
@@ -69,9 +70,16 @@ export async function instagramGraphRequest<T>(
         ...(method === "POST" ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
       },
       body: method === "POST" ? params.toString() : undefined,
-      signal: AbortSignal.timeout(30_000),
+      signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
     });
-    return await parseResponse<T>(response);
+    try {
+      return await parseResponse<T>(response);
+    } catch (error) {
+      if (error instanceof InstagramProviderError && method === "POST" && (response.status >= 500 || response.status === 408)) {
+        error.ambiguous = true;
+      }
+      throw error;
+    }
   } catch (error) {
     if (error instanceof InstagramProviderError) throw error;
     throw new InstagramProviderError("The Instagram request outcome is unknown", {

@@ -186,20 +186,20 @@ function AccountsPageContent() {
     } else if (tiktokConnected) {
       setSuccess('TikTok account connected successfully!'); fetchAccounts(); window.history.replaceState({}, '', window.location.pathname);
     } else if (facebookError) {
-      setError(`Facebook connection failed: ${decodeURIComponent(facebookError)}`);
+      setError(`Facebook connection failed: ${facebookError}`);
       setTimeout(() => {
         window.history.replaceState({}, '', window.location.pathname);
       }, 100);
     } else if (youtubeError) {
-      setError(`YouTube connection failed: ${decodeURIComponent(youtubeError)}`);
+      setError(`YouTube connection failed: ${youtubeError}`);
       setTimeout(() => {
         window.history.replaceState({}, '', window.location.pathname);
       }, 100);
     } else if (instagramError) {
-      setError(`Instagram connection failed: ${decodeURIComponent(instagramError)}`);
+      setError(`Instagram connection failed: ${instagramError}`);
       window.history.replaceState({}, '', window.location.pathname);
     } else if (tiktokError) {
-      setError(`TikTok connection failed: ${decodeURIComponent(tiktokError)}`); window.history.replaceState({}, '', window.location.pathname);
+      setError(`TikTok connection failed: ${tiktokError}`); window.history.replaceState({}, '', window.location.pathname);
     }
   }, [facebookConnected, youtubeConnected, instagramConnected, tiktokConnected, facebookError, youtubeError, instagramError, tiktokError, router]);
 

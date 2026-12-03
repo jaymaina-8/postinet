@@ -51,5 +51,6 @@ test("Google sign-in requires both public Supabase settings", () => {
   }
 });
 
-test.todo("OAuth state is session-bound, expiring and single-use");
-test.todo("workspace authorization rejects cross-workspace access");
+// Provider state binding and expiry are tested in phase-6b-auth. The Instagram
+// route test checks that a consumed browser flow cannot be submitted again.
+test.todo("workspace authorization rejects cross-workspace access when shared workspaces are implemented");

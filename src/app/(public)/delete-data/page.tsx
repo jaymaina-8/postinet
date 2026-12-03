@@ -31,7 +31,7 @@ export default function DeleteDataPage() {
               <li>Your account information (email, name, profile data)</li>
               <li>All content you created (posts, schedules, templates)</li>
               <li>Social media connection data (OAuth tokens, platform connections)</li>
-              <li>Usage and analytics data associated with your account</li>
+              <li>Uploaded files associated with your account</li>
               <li>Any other personal information stored in your account</li>
             </ul>
             <p className="mt-4 leading-relaxed">
@@ -51,8 +51,8 @@ export default function DeleteDataPage() {
                 <h3 className="mb-3 text-xl font-semibold text-gray-900">Step 1: Email Support</h3>
                 <p className="mb-3 leading-relaxed">
                   Send an email to{" "}
-                  <a href="mailto:support@yourdomain.com" className="font-semibold text-blue-600 hover:underline">
-                    support@yourdomain.com
+                  <a href="mailto:hello@blackpoolindustry.com" className="font-semibold text-blue-600 hover:underline">
+                    hello@blackpoolindustry.com
                   </a>
                   {" "}with the subject line: <strong>"Data Deletion Request"</strong>
                 </p>
@@ -80,33 +80,10 @@ export default function DeleteDataPage() {
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-6">
                 <h3 className="mb-3 text-xl font-semibold text-gray-900">Step 4: Data Removal</h3>
                 <p className="leading-relaxed">
-                  Once verified, we will process your deletion request and remove your data from our systems within{" "}
-                  <strong>30 days</strong>. You will receive a confirmation email once the deletion is complete.
+                  Support will confirm the scope after verifying your account and follow up about the cleanup.
                 </p>
               </div>
             </div>
-          </section>
-
-          <section>
-            <h2 className="mb-4 text-2xl font-semibold text-gray-900">Alternative: Delete Your Account</h2>
-            <p className="leading-relaxed">
-              If you prefer, you can delete your account directly from your account settings. Deleting your account will 
-              automatically trigger the deletion of all associated personal data, subject to the same retention requirements 
-              mentioned above.
-            </p>
-            <p className="mt-4 leading-relaxed">
-              To delete your account:
-            </p>
-            <ol className="ml-6 list-decimal space-y-2">
-              <li>Log in to your Postinet account</li>
-              <li>Navigate to Account Settings</li>
-              <li>Click on "Delete Account"</li>
-              <li>Confirm the deletion</li>
-            </ol>
-            <p className="mt-4 rounded-lg bg-yellow-50 border border-yellow-200 p-4 text-yellow-800">
-              <strong>Warning:</strong> Account deletion is permanent and cannot be undone. All your content, schedules, 
-              and data will be permanently removed.
-            </p>
           </section>
 
           <section>
@@ -116,7 +93,7 @@ export default function DeleteDataPage() {
               using the same process outlined above. When you request data deletion, we will:
             </p>
             <ul className="ml-6 list-disc space-y-2">
-              <li>Revoke and delete all Facebook access tokens</li>
+              <li>Remove Postinet’s stored Facebook connection credentials</li>
               <li>Remove all Facebook connection data</li>
               <li>Delete any content synced from Facebook</li>
               <li>Remove your Facebook account association from our systems</li>
@@ -157,12 +134,12 @@ export default function DeleteDataPage() {
               <p className="font-semibold text-gray-900">Postinet Support</p>
               <p className="text-gray-700">
                 Email:{" "}
-                <a href="mailto:support@yourdomain.com" className="text-blue-600 hover:underline">
-                  support@yourdomain.com
+                <a href="mailto:hello@blackpoolindustry.com" className="text-blue-600 hover:underline">
+                  hello@blackpoolindustry.com
                 </a>
               </p>
               <p className="mt-2 text-sm text-gray-600">
-                Response Time: We typically respond to data deletion requests within 5-7 business days.
+                Send requests from the email address associated with your Postinet account.
               </p>
             </div>
           </section>
@@ -173,7 +150,7 @@ export default function DeleteDataPage() {
               Ready to request data deletion? Send us an email now:
             </p>
             <a
-              href="mailto:support@yourdomain.com?subject=Data%20Deletion%20Request"
+              href="mailto:hello@blackpoolindustry.com?subject=Data%20Deletion%20Request"
               className="inline-block rounded-md bg-blue-600 px-6 py-3 font-semibold text-white transition-colors hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
             >
               Request Data Deletion

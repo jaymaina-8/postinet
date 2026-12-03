@@ -11,9 +11,11 @@ import supabase from '@/lib/supabaseClient';
 import { formatError } from '@/lib/utils';
 import { PageGate, usePageScope } from '@/components/PageScope';
 import { PostPreview, YouTubePostActions } from "@/components/dashboard/PostMedia";
+import { PublicationRecovery } from "@/components/dashboard/PublicationRecovery";
+import { publicationProgress, RecoveryPost } from "@/lib/publication-status";
 import { PLATFORMS } from '@/lib/platforms';
 
-interface Post {
+interface Post extends RecoveryPost {
   id: string;
   content: string | null;
   title?: string | null;
@@ -41,6 +43,7 @@ interface Post {
 }
 
 type FilterValue = 'all' | 'draft' | 'scheduled' | 'published' | 'failed';
+const historyFields = "id,content,title,media_url,media_type,media_items,platform,platform_account_id,published_once,ai_caption,ai_hashtags,scheduled_at,posted_at,platform_post_id,provider_post_id,youtube_video_id,yt_upload_type,yt_processing_status,yt_upload_status,yt_failure_reason,error_message,provider_status,provider_container_id,publishing_mode,provider_receipt,metrics,created_at,status";
 
 function HistoryPageContent() {
   const searchParams = useSearchParams();
@@ -75,7 +78,7 @@ function HistoryPageContent() {
       // Build query
       let query = supabase
         .from('posts')
-        .select('*')
+        .select(historyFields)
         .order('created_at', { ascending: false });
 
       if (selectedAccount?.accountId) {
@@ -85,11 +88,11 @@ function HistoryPageContent() {
 
       // Apply filter
       if (filter === 'draft') {
-        query = query.is('posted_at', null).is('scheduled_at', null);
+        query = query.eq('status', 'draft');
       } else if (filter === 'scheduled') {
-        query = query.not('scheduled_at', 'is', null).is('posted_at', null);
+        query = query.eq('status', 'scheduled');
       } else if (filter === 'published') {
-        query = query.not('posted_at', 'is', null);
+        query = query.eq('status', 'published');
       } else if (filter === 'failed') {
         query = query.eq('status', 'failed');
       }
@@ -101,7 +104,7 @@ function HistoryPageContent() {
         console.warn('Missing columns detected, fetching all posts. Please run db/supabase_migrations.sql');
         const { data: allData, error: allError } = await supabase
           .from('posts')
-          .select('*')
+          .select(historyFields)
           .order('created_at', { ascending: false });
         
         if (allError) throw allError;
@@ -195,7 +198,7 @@ function HistoryPageContent() {
     publishing: 'Publishing…',
     uploading: 'Uploading…',
   };
-  function getStatusBadge(status: string) {
+  function getStatusBadge(status: string, providerStatus?: string | null) {
     const styles: Record<string, string> = {
       draft: 'bg-zinc-500/20 text-zinc-300 border border-zinc-500/30',
       scheduled: 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30',
@@ -205,7 +208,7 @@ function HistoryPageContent() {
       publishing: 'bg-blue-500/20 text-blue-300 border border-blue-500/30',
       uploading: 'bg-blue-500/20 text-blue-300 border border-blue-500/30',
     };
-    const label = statusLabels[status] ?? status;
+    const label = publicationProgress(status, providerStatus) ?? statusLabels[status] ?? status;
     return (
       <span className={`px-2 py-1 rounded text-xs font-medium ${styles[status] || styles.draft}`}>
         {label}
@@ -285,7 +288,7 @@ function HistoryPageContent() {
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
                       {getPlatformBadge(post.platform)}
-                      {getStatusBadge(post.status)}
+                      {getStatusBadge(post.status, post.provider_status)}
                       <span className="text-xs text-zinc-500">Created: {formatDate(post.created_at)}</span>
                       {post.scheduled_at && (
                         <span className="text-xs text-zinc-500">Scheduled: {formatDate(post.scheduled_at)}</span>
@@ -297,20 +300,28 @@ function HistoryPageContent() {
                     <p className="text-zinc-100">{post.title || post.content || "Untitled post"}</p>
                     {post.status === "draft" && post.platform_account_id && post.published_once === false &&
                       !post.provider_post_id && !post.platform_post_id && (
-                        <Link href={`/dashboard/create?draft=${encodeURIComponent(post.id)}`}
+                        <div className="flex gap-3"><Link href={`/dashboard/create?draft=${encodeURIComponent(post.id)}`}
                           className="text-sm text-emerald-300 hover:underline">Edit draft</Link>
+                        <button type="button" className="text-sm text-rose-300 hover:underline" onClick={async () => {
+                          if (!confirm("Delete this draft? Uploaded files stay in Storage.")) return;
+                          try {
+                            const response = await fetch(`/api/posts/draft?id=${encodeURIComponent(post.id)}`, { method: "DELETE" });
+                            if (!response.ok) throw new Error();
+                            await fetchPosts();
+                          } catch {
+                            alert("Could not delete the draft. Refresh History and try again.");
+                          }
+                        }}>Delete draft</button></div>
                     )}
                     <YouTubePostActions post={post} refresh={fetchPosts} channel={accounts.find((account) =>
                       account.platform === "youtube" && account.accountId === post.platform_account_id)?.name} />
                     {post.platform === PLATFORMS.TIKTOK && <div className="flex flex-wrap items-center gap-3 text-xs">
                       <span className="text-zinc-400">{post.publishing_mode === "inbox" ? "Send to TikTok" : "Direct Post"}{post.provider_status ? ` · ${post.provider_status.replaceAll("_", " ")}` : ""}</span>
                       {post.content && <button type="button" className="text-emerald-300 hover:underline" onClick={() => navigator.clipboard.writeText(post.content || "")}>Copy caption</button>}
-                      {(post.provider_post_id || post.platform_post_id) && <button type="button" className="text-emerald-300 hover:underline" onClick={async () => { const response = await fetch('/api/tiktok/status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ postId: post.id }) }); const body = await response.json().catch(() => ({})); if (!response.ok) alert(body.error || 'Could not refresh TikTok status.'); await fetchPosts(); }}>Refresh status</button>}
-                      {post.provider_status === 'awaiting_creator_action' && <a className="text-emerald-300 hover:underline" href="https://www.tiktok.com/" target="_blank" rel="noreferrer">Open TikTok</a>}
                       {post.provider_receipt?.tiktok?.provider_url && <a className="text-emerald-300 hover:underline" href={post.provider_receipt.tiktok.provider_url} target="_blank" rel="noreferrer">View published video</a>}
-                      {post.provider_status === 'reconnect_required' && <Link className="text-amber-300 hover:underline" href="/dashboard/accounts">Reconnect account</Link>}
                     </div>}
-                    {post.status === "failed" && (
+                    <PublicationRecovery post={post} refresh={fetchPosts} />
+                    {(post.status === "failed" || post.provider_status === "outcome_unknown") && (
                       <p className="text-sm text-rose-300">
                         {post.error_message || "Failed to publish. Please review your connection and try again."}
                       </p>

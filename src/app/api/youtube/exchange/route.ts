@@ -4,128 +4,63 @@ import { PLATFORMS } from '@/lib/platforms';
 import { validateYouTubeEnv } from '@/lib/youtube/oauth';
 import { fetchYouTubeChannel } from '@/lib/youtube/client';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
-import { isValidOAuthState } from '@/lib/oauth/flow';
+import { providerOAuthCookieOptions, validateProviderRedirectUri, verifyBoundOAuthState } from '@/lib/oauth/flow';
 
-/**
- * GET: Handle YouTube OAuth callback
- * Exchanges authorization code for access token and stores it in the database
- */
 export async function GET(req: NextRequest) {
+  const options = providerOAuthCookieOptions("youtube");
+  const finish = (error?: string) => {
+    const destination = new URL("/dashboard/accounts", req.nextUrl.origin);
+    if (error) destination.searchParams.set("youtube_error", error);
+    else destination.searchParams.set("youtube", "connected");
+    const response = NextResponse.redirect(destination);
+    for (const name of ["postinet_yt_oauth_state", "postinet_yt_pkce"]) {
+      response.cookies.set(name, "", { ...options, maxAge: 0 });
+    }
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  };
+
   try {
-    const appUrl =
-      process.env.NEXT_PUBLIC_APP_URL?.trim()?.replace(/\/$/, '') || req.nextUrl.origin;
+    const supabase = await createSupabaseServerClient();
+    const { data: { user }, error: authError } = await supabase.auth.getUser();
+    if (authError || !user) return finish("Sign in again before connecting YouTube.");
 
-    // Get authorization code from query params
-    const { searchParams } = new URL(req.url);
-    const code = searchParams.get('code');
-    const state = searchParams.get('state');
-    const error = searchParams.get('error');
-    const errorDescription = searchParams.get('error_description');
-    if (!isValidOAuthState(state, req.cookies.get('postinet_yt_oauth_state')?.value)) {
-      const dashboardUrl = new URL('/dashboard/accounts', appUrl);
-      dashboardUrl.searchParams.set('youtube_error', 'Invalid or expired YouTube authorization. Please try again.');
-      return NextResponse.redirect(dashboardUrl);
+    const params = req.nextUrl.searchParams;
+    const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim() || "";
+    if (!verifyBoundOAuthState("youtube", params.get("state"), req.cookies.get("postinet_yt_oauth_state")?.value,
+      user.id, clientSecret)) {
+      return finish("YouTube authorization expired or belongs to another account. Start again.");
     }
-    const codeVerifier = req.cookies.get('postinet_yt_pkce')?.value;
-    if (!codeVerifier) {
-      const dashboardUrl = new URL('/dashboard/accounts', appUrl);
-      dashboardUrl.searchParams.set('youtube_error', 'YouTube authorization expired. Please try again.');
-      return NextResponse.redirect(dashboardUrl);
-    }
+    if (params.has("error")) return finish("YouTube authorization was cancelled or denied.");
+    const code = params.get("code");
+    const codeVerifier = req.cookies.get("postinet_yt_pkce")?.value;
+    if (!code || !codeVerifier) return finish("YouTube authorization is incomplete. Start again.");
 
-    // Handle OAuth errors from Google
-    if (error) {
-      console.error('YouTube OAuth error:', { error, errorDescription });
-      const dashboardUrl = new URL('/dashboard/accounts', appUrl);
-      dashboardUrl.searchParams.set('youtube_error', errorDescription || error);
-      return NextResponse.redirect(dashboardUrl);
-    }
-
-    if (!code) {
-      const dashboardUrl = new URL('/dashboard/accounts', appUrl);
-      dashboardUrl.searchParams.set('youtube_error', 'Missing authorization code');
-      return NextResponse.redirect(dashboardUrl);
-    }
-
-    // Validate environment variables (will throw if missing)
-    try {
-      validateYouTubeEnv();
-    } catch (envError: any) {
-      console.error('YouTube OAuth environment validation failed:', envError);
-      const dashboardUrl = new URL('/dashboard/accounts', appUrl);
-      dashboardUrl.searchParams.set('youtube_error', 'Server configuration error');
-      return NextResponse.redirect(dashboardUrl);
-    }
-
-    let redirectUri = process.env.YOUTUBE_REDIRECT_URI?.trim();
-    if (!redirectUri) {
-      redirectUri = `${appUrl}/api/youtube/exchange`;
-    }
-    const clientId = process.env.GOOGLE_CLIENT_ID?.trim() || '';
-    const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim() || '';
-    const hasClientId = Boolean(clientId);
-    const hasClientSecret = Boolean(clientSecret);
-    console.log('[YouTube OAuth] redirect_uri=', redirectUri);
-    console.log('[YouTube OAuth] env GOOGLE_CLIENT_ID set?', hasClientId);
-    console.log('[YouTube OAuth] env GOOGLE_CLIENT_SECRET set?', hasClientSecret);
-
-    if (!hasClientId || !hasClientSecret) {
-      const dashboardUrl = new URL('/dashboard/accounts', appUrl);
-      dashboardUrl.searchParams.set('youtube_error', 'unauthorized');
-      return NextResponse.redirect(dashboardUrl);
-    }
-
-    const tokenUrl = 'https://oauth2.googleapis.com/token';
-    const params = new URLSearchParams({
-      code,
-      client_id: clientId,
-      client_secret: clientSecret,
-      redirect_uri: redirectUri,
-      grant_type: 'authorization_code',
-      code_verifier: codeVerifier,
+    validateYouTubeEnv();
+    const callbackPath = "/api/youtube/exchange";
+    const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim()?.replace(/\/$/, "") || req.nextUrl.origin;
+    const redirectUri = validateProviderRedirectUri(
+      process.env.YOUTUBE_REDIRECT_URI?.trim() || `${appUrl}${callbackPath}`, req.nextUrl.origin, callbackPath);
+    const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      signal: AbortSignal.timeout(12_000),
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: new URLSearchParams({
+        code,
+        client_id: process.env.GOOGLE_CLIENT_ID?.trim() || "",
+        client_secret: clientSecret,
+        redirect_uri: redirectUri,
+        grant_type: "authorization_code",
+        code_verifier: codeVerifier,
+      }),
     });
-
-    const tokenResponse = await fetch(tokenUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'Accept': 'application/json',
-      },
-      body: params.toString(),
-    });
-
-    const tokenData = await tokenResponse.json().catch(() => ({}));
-    if (!tokenResponse.ok) {
-      console.error('[YouTube OAuth] token exchange failed', { status: tokenResponse.status });
-      const dashboardUrl = new URL('/dashboard/accounts', appUrl);
-      dashboardUrl.searchParams.set('youtube_error', 'unauthorized');
-      return NextResponse.redirect(dashboardUrl);
-    }
-
-    if (!tokenData?.access_token) {
-      console.error('[YouTube OAuth] token response missing access_token');
-      const dashboardUrl = new URL('/dashboard/accounts', appUrl);
-      dashboardUrl.searchParams.set('youtube_error', 'unauthorized');
-      return NextResponse.redirect(dashboardUrl);
-    }
-
-    const tokenResponseData = tokenData as {
-      access_token: string;
+    if (!tokenResponse.ok) return finish("YouTube could not complete authorization. Connect again.");
+    const tokenResponseData = await tokenResponse.json() as {
+      access_token?: string;
       refresh_token?: string;
       expires_in?: number;
     };
-
-    // Get user from Supabase session cookies (no Authorization header / no manual cookie parsing)
-    const supabase = await createSupabaseServerClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    
-    if (!user) {
-      const dashboardUrl = new URL('/dashboard/accounts', appUrl);
-      dashboardUrl.searchParams.set('youtube_error', 'User authentication required. Please ensure you are logged in.');
-      return NextResponse.redirect(dashboardUrl);
-    }
+    if (!tokenResponseData.access_token) return finish("YouTube did not return credentials. Connect again.");
 
     // Calculate expiration timestamp
     const expiresAt = tokenResponseData.expires_in
@@ -135,17 +70,23 @@ export async function GET(req: NextRequest) {
     // Get user's YouTube profile info
     const channelInfo = await fetchYouTubeChannel(tokenResponseData.access_token);
 
-    const { data: existingAccount } = await supabaseAdmin
+    const { data: existingAccount, error: lookupError } = await supabaseAdmin
       .from('platform_accounts')
-      .select('id, refresh_token')
+      .select('id,refresh_token,connection_status,updated_at')
       .eq('user_id', user.id)
       .eq('platform', PLATFORMS.YOUTUBE)
       .eq('platform_account_id', channelInfo.id)
       .maybeSingle();
+    if (lookupError) throw lookupError;
 
-    const refreshToken = tokenResponseData.refresh_token || existingAccount?.refresh_token;
+    // OAuth has just verified this channel. Google may omit a replacement refresh
+    // token, including when the owned connection is marked for reconnection.
+    const storedRefreshToken = existingAccount?.connection_status !== 'disconnected'
+      ? existingAccount?.refresh_token
+      : null;
+    const refreshToken = tokenResponseData.refresh_token || storedRefreshToken;
     if (!refreshToken) {
-      throw new Error('Missing YouTube refresh token. Please re-authorize and grant consent.');
+      return finish("YouTube did not return a refresh token. Reconnect and grant consent.");
     }
 
     const payload = {
@@ -159,16 +100,20 @@ export async function GET(req: NextRequest) {
       profile_picture_url: channelInfo.thumbnailUrl,
       connection_status: 'connected',
       last_validated_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
     };
 
     if (existingAccount) {
-      const { error: updateError } = await supabaseAdmin
+      const update = supabaseAdmin
         .from('platform_accounts')
         .update(payload)
-        .eq('id', existingAccount.id);
-      if (updateError) {
-        throw updateError;
-      }
+        .eq('id', existingAccount.id)
+        .eq('user_id', user.id)
+        .eq('platform', PLATFORMS.YOUTUBE)
+        .eq('platform_account_id', channelInfo.id);
+      const guarded = existingAccount.updated_at == null ? update.is('updated_at', null) : update.eq('updated_at', existingAccount.updated_at);
+      const { data: updated, error: updateError } = await guarded.select('id').maybeSingle();
+      if (updateError || !updated) return finish("The channel connection changed. Start authorization again.");
     } else {
       const { error: insertError } = await supabaseAdmin
         .from('platform_accounts')
@@ -177,19 +122,9 @@ export async function GET(req: NextRequest) {
         throw insertError;
       }
     }
-
-    // Redirect to accounts page with success parameter
-    const dashboardUrl = new URL('/dashboard/accounts', appUrl);
-    dashboardUrl.searchParams.set('youtube', 'connected');
-    const response = NextResponse.redirect(dashboardUrl);
-    response.cookies.set('postinet_yt_oauth_state', '', { path: '/api/youtube', maxAge: 0 });
-    response.cookies.set('postinet_yt_pkce', '', { path: '/api/youtube', maxAge: 0 });
-    return response;
-  } catch (error: any) {
-    console.error('YouTube OAuth exchange error:', error);
-    const dashboardUrl = new URL('/dashboard/accounts', process.env.NEXT_PUBLIC_APP_URL?.trim()?.replace(/\/$/, '') || req.nextUrl.origin);
-    dashboardUrl.searchParams.set('youtube_error', 'unauthorized');
-    return NextResponse.redirect(dashboardUrl);
+    return finish();
+  } catch {
+    return finish("YouTube connection failed. Check your authorization and try again.");
   }
 }
 

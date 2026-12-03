@@ -70,7 +70,7 @@ export default function TermsPage() {
             </p>
             <p className="mt-4 leading-relaxed">
               When connecting third-party social media accounts, you are responsible for managing access tokens and revoking 
-              access when necessary. We store these tokens securely but cannot guarantee absolute security.
+              access when necessary. Disconnect accounts in Postinet to stop future sends through those connections. Revoke the grant in the provider’s settings if you want to withdraw its authorization.
             </p>
           </section>
 

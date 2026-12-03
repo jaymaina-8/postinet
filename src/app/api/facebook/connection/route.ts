@@ -21,11 +21,10 @@ export async function GET(req: NextRequest) {
     .select("id, platform, platform_username, facebook_page_name, facebook_page_id, created_at, expires_at")
     .eq("user_id", user.id)
     .eq("platform", PLATFORMS.FACEBOOK)
-    .not("facebook_page_access_token", "is", null)
     .order("created_at", { ascending: false });
 
   if (error && error.code !== 'PGRST116') { // PGRST116 = no rows returned
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: "The request could not be completed." }, { status: 500 });
   }
 
   const accounts = (data || []).map((account) => ({
@@ -57,7 +56,7 @@ export async function DELETE(req: NextRequest) {
     .match({ id: accountId, user_id: user.id, platform: PLATFORMS.FACEBOOK });
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: "The request could not be completed." }, { status: 500 });
   }
 
   return NextResponse.json({ success: true });

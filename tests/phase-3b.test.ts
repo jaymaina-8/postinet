@@ -26,9 +26,11 @@ test("YouTube error updates require an owned, claimed post", () => {
   const route = source("src/app/api/youtube/post/route.ts");
   const failure = route.slice(route.lastIndexOf("catch (error"));
   assert.match(failure, /if \(claim\)/);
-  assert.match(failure, /\.eq\("id", claim\.postId\)/);
-  assert.match(failure, /\.eq\("user_id", claim\.userId\)/);
-  assert.match(failure, /\.eq\("status", "publishing"\)/);
+  assert.match(failure, /savePublishingAttempt\(claim, accepted \?\? failure\)/);
+  const save = source("src/lib/publishing-attempt.ts");
+  assert.match(save, /\.eq\("id", post\.id\)/);
+  assert.match(save, /\.eq\("user_id", post\.user_id\)/);
+  assert.match(save, /\.eq\("status", "publishing"\)/);
 });
 
 test("Facebook browser consumers use connection metadata without selecting tokens", () => {

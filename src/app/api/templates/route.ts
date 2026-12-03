@@ -26,9 +26,9 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({ templates });
   } catch (error: any) {
-    console.error('Error fetching templates:', error);
+    console.error('Error fetching templates:');
     return NextResponse.json(
-      { error: error.message || 'Failed to fetch templates' },
+      { error: 'Failed to fetch templates' },
       { status: 500 }
     );
   }
@@ -72,9 +72,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ template });
   } catch (error: any) {
-    console.error('Error creating template:', error);
+    console.error('Error creating template:');
     return NextResponse.json(
-      { error: error.message || 'Failed to create template' },
+      { error: 'Failed to create template' },
       { status: 500 }
     );
   }
@@ -138,9 +138,9 @@ export async function PUT(req: NextRequest) {
 
     return NextResponse.json({ template });
   } catch (error: any) {
-    console.error('Error updating template:', error);
+    console.error('Error updating template:');
     return NextResponse.json(
-      { error: error.message || 'Failed to update template' },
+      { error: 'Failed to update template' },
       { status: 500 }
     );
   }
@@ -202,9 +202,9 @@ export async function DELETE(req: NextRequest) {
 
     return NextResponse.json({ success: true });
   } catch (error: any) {
-    console.error('Error deleting template:', error);
+    console.error('Error deleting template:');
     return NextResponse.json(
-      { error: error.message || 'Failed to delete template' },
+      { error: 'Failed to delete template' },
       { status: 500 }
     );
   }

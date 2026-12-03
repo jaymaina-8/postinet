@@ -116,11 +116,15 @@ postinet/
 
 6. **Stateless, Atomic Cron Scheduler**:
    - Background worker at `/api/cron/publish-scheduled` protected by `CRON_SECRET`.
-   - Atomic state locking (`publishing` / `uploading`) with a 15-minute grace period to prevent race conditions or duplicate posts.
+   - Due posts are selected by UTC timestamp. Up to eight are considered per run in oldest-first order. Overdue posts stay eligible and can still publish late after an outage. Use Calendar to reschedule or cancel time-sensitive posts before a worker claims them.
+   - The endpoint acknowledges an authenticated trigger with HTTP 202 and a run ID. Check the matching `scheduler.completed` event in Vercel for the outcome. The GitHub backup and cron-job.org can overlap safely on the same post because each claim compares the current scheduled time and row version.
+   - After ten minutes, a scheduled attempt interrupted in preparation can become manually retryable. If submission may have happened, the worker holds the attempt for provider verification and never submits another copy automatically. Reconciliation also runs on an empty queue.
    - Automatic YouTube OAuth token refresh during scheduled execution.
 
 7. **Content Management & Templates**:
    - History page (`/dashboard/history`) with status filtering (`all`, `draft`, `scheduled`, `published`, `failed`) and one-click retry for failed posts.
+   - Draft deletion removes the selected draft record. Removing an attachment clears the draft reference. The files remain in the public Storage bucket until separately removed.
+   - Account and media deletion requests go through `/delete-data`. For a verified request, identify the exact user, stop their pending deliveries, disconnect their destinations, review owned records and Storage objects, then complete and confirm cleanup through the project’s administrative tools. Provider-side revocation and deletion of already published content are handled in the provider’s settings. Keep account and Storage cleanup limited to the verified user.
    - Templates library (`/dashboard/templates`) with pre-seeded prompt structures and user custom template CRUD.
 
 8. **Public Marketing Pages**:

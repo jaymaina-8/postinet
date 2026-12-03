@@ -25,6 +25,7 @@ test("Instagram OAuth callback expires the original cookie on every outcome", as
       }`,
     "@/lib/instagram/client": `
       export async function exchangeInstagramCode() {
+        globalThis.instagramCookieTestExchanges = (globalThis.instagramCookieTestExchanges || 0) + 1;
         if (globalThis.instagramCookieTestOutcome === "provider-error") throw Error("mock");
         return { access_token: "mock-token" };
       }
@@ -88,9 +89,18 @@ test("Instagram OAuth callback expires the original cookie on every outcome", as
         assert.ok(expired.toLowerCase().split("; ").includes(attr.toLowerCase()), `${name}: ${attr}`);
       }
     }
+    const exchangeCount = Reflect.get(globalThis, "instagramCookieTestExchanges");
+    mocked.instagramCookieTestOutcome = "success";
+    const repeated = new URL(env.INSTAGRAM_REDIRECT_URI);
+    repeated.search = new URLSearchParams({ code: "mock-code", state }).toString();
+    const replay = await callback.GET(new Request(repeated) as NextRequest);
+    assert.ok(new URL(replay.headers.get("location")!).searchParams.has("instagram_error"));
+    assert.equal(Reflect.get(globalThis, "instagramCookieTestExchanges"), exchangeCount);
+    assert.equal(exchangeCount, 2, "Only valid state and session reach provider exchange");
   } finally {
     hooks.deregister();
     delete mocked.instagramCookieTestOutcome;
+    Reflect.deleteProperty(globalThis, "instagramCookieTestExchanges");
     for (const [key, value] of saved) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

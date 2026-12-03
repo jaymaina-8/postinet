@@ -1,3 +1,4 @@
+import { limitApi } from "@/lib/api-limits";
 import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/supabaseAdmin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -10,6 +11,8 @@ export async function POST(request: NextRequest) {
   const client = await createSupabaseServerClient();
   const { data: { user } } = await client.auth.getUser();
   if (!user) return NextResponse.json({ error: "Sign in to manage YouTube posts." }, { status: 401 });
+  const limited = limitApi("youtube/status", user.id, 25);
+  if (limited) return limited;
   const body = await request.json().catch(() => null);
   if (!body || typeof body.id !== "string") return NextResponse.json({ error: "Choose a post." }, { status: 400 });
   if (body.retry || body.thumbnail !== undefined) {
@@ -34,6 +37,6 @@ export async function POST(request: NextRequest) {
     const result = await reconcileYouTube(post, { manual: true, retry: body.retry === true, replacement });
     return NextResponse.json(result);
   } catch (caught) {
-    return NextResponse.json({ error: caught instanceof Error ? caught.message : "YouTube status check failed." }, { status: 422 });
+    return NextResponse.json({ error: "Could not update YouTube status. Check the connection and refresh the post." }, { status: 422 });
   }
 }

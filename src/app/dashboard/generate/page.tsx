@@ -2,7 +2,9 @@
 
 import { fetchFacebookAccounts } from "@/lib/facebook/account-metadata";
 
-import React, { useEffect, useMemo, useState } from "react";
+import { prepareMediaUpload } from "@/lib/prepare-media-upload";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { localScheduleFields, scheduleFromLocalTime, tomorrowLocalDate } from "@/lib/schedule-time";
 import supabase from "@/lib/supabaseClient";
 import { PLATFORMS } from "@/lib/platforms";
 import { PageGate, usePageScope } from "@/components/PageScope";
@@ -27,6 +29,8 @@ export default function CreateContentPage() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const sending = useRef(false);
+  const delivery = useRef<{ id: string; accountId: string; schedule: boolean; prepared: boolean; scheduledAt?: string } | null>(null);
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
   const [scheduledDate, setScheduledDate] = useState("");
   const [scheduledTime, setScheduledTime] = useState("");
@@ -37,11 +41,7 @@ export default function CreateContentPage() {
   const [previewPlatform, setPreviewPlatform] = useState("Facebook");
 
   useEffect(() => {
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    tomorrow.setHours(9, 0, 0, 0);
-    const dateStr = tomorrow.toISOString().split("T")[0];
-    if (!scheduledDate) setScheduledDate(dateStr);
+    if (!scheduledDate) setScheduledDate(tomorrowLocalDate());
     if (!scheduledTime) setScheduledTime("09:00");
   }, [scheduledDate, scheduledTime]);
 
@@ -109,16 +109,7 @@ export default function CreateContentPage() {
         throw new Error("Please log in to upload media.");
       }
 
-      const fileExt = file.name.split(".").pop() || "bin";
-      const fileName = `${session.user.id}/${Date.now()}-${Math.random().toString(36).slice(2)}.${fileExt}`;
-
-      const { data, error: signedError } = await supabase.storage
-        .from("content")
-        .createSignedUploadUrl(fileName);
-
-      if (signedError || !data?.signedUrl) {
-        throw new Error(signedError?.message || "Failed to create upload URL.");
-      }
+      const data = await prepareMediaUpload(file);
 
       await new Promise<void>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
@@ -143,8 +134,7 @@ export default function CreateContentPage() {
         xhr.send(file);
       });
 
-      const { data: publicUrlData } = supabase.storage.from("content").getPublicUrl(fileName);
-      const publicUrl = publicUrlData.publicUrl;
+      const publicUrl = data.url;
       setUploadedMediaUrl(publicUrl);
       return publicUrl;
     } finally {
@@ -161,44 +151,44 @@ export default function CreateContentPage() {
     }
   };
 
-  const createDraftPost = async (mediaUrl: string | null) => {
+  const createDraftPost = async (mediaUrl: string | null, id = crypto.randomUUID()) => {
     if (!selectedAccount || selectedAccount.platform !== PLATFORMS.FACEBOOK) {
       throw new Error("Please select a Facebook Page first.");
     }
 
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) {
-      throw new Error("Please log in to create a post.");
-    }
-
-    const { data, error: insertError } = await supabase
-      .from("posts")
-      .insert({
-        user_id: session.user.id,
-        content: content.trim() || null,
-        media_url: mediaUrl,
+    const response = await fetch("/api/posts/draft", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id,
         platform: PLATFORMS.FACEBOOK,
-        platform_account_id: selectedAccount.accountId,
-        status: "draft",
-        scheduled_at: null,
-        posted_at: null,
-      })
-      .select()
-      .single();
-
-    if (insertError || !data) {
-      throw new Error(insertError?.message || "Failed to save post.");
-    }
-
-    return data;
+        accountId: selectedAccount.accountId,
+        editing: false,
+        caption: content.trim(),
+        title: "",
+        description: "",
+        media: mediaUrl ? [{ url: mediaUrl, type: file?.type.startsWith("video/") ||
+          /\.(mp4|mov|webm|mkv|avi|m4v)(\?|#|$)/i.test(mediaUrl) ? "video" : "image" }] : [],
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.id) throw new Error(data.error || "Failed to save post.");
+    return { id: data.id };
   };
 
   const handleSubmit = async () => {
+    if (sending.current || submitting) return;
     if (!content.trim() && !file && !uploadedMediaUrl) {
       setError("Please add content or upload media.");
       return;
     }
 
+    if (!selectedAccount || (delivery.current &&
+        (delivery.current.accountId !== selectedAccount.accountId || delivery.current.schedule !== scheduleEnabled))) {
+      setError("Select the original Page and delivery mode to resume. Check History for the previous attempt.");
+      return;
+    }
+    sending.current = true;
     setSubmitting(true);
     setError(null);
     setSuccess(null);
@@ -209,23 +199,23 @@ export default function CreateContentPage() {
         mediaUrl = await uploadMedia();
       }
 
-      const post = await createDraftPost(mediaUrl || null);
+      const post = delivery.current ?? { id: crypto.randomUUID(), accountId: selectedAccount.accountId, schedule: scheduleEnabled, prepared: false };
+      delivery.current = post;
+      if (!post.prepared) {
+        await createDraftPost(mediaUrl || null, post.id);
+        post.prepared = true;
+      }
 
       if (scheduleEnabled) {
-        if (!scheduledDate || !scheduledTime) {
-          throw new Error("Please choose a date and time for scheduling.");
+        if (!post.scheduledAt) {
+          post.scheduledAt = scheduleFromLocalTime(scheduledDate, scheduledTime);
         }
-        const scheduledAtDate = new Date(`${scheduledDate}T${scheduledTime}`);
-        if (Number.isNaN(scheduledAtDate.getTime()) || scheduledAtDate <= new Date()) {
-          throw new Error("Scheduled time must be in the future.");
-        }
-        const scheduledAt = scheduledAtDate.toISOString();
         const res = await fetch("/api/schedule", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             postId: post.id,
-            scheduledAt,
+            scheduledAt: post.scheduledAt,
             platform: PLATFORMS.FACEBOOK,
           }),
         });
@@ -241,35 +231,16 @@ export default function CreateContentPage() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            content: content.trim() || null,
-            imageUrl: mediaUrl || null,
+            postId: post.id,
           }),
         });
 
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          await supabase
-            .from("posts")
-            .update({ status: "failed" })
-            .eq("id", post.id);
-          throw new Error(body.error || "Failed to publish post.");
-        }
-
-        const published = await res.json();
-        await supabase
-          .from("posts")
-          .update({
-            posted_at: new Date().toISOString(),
-            platform_post_id: published.postId || null,
-            platform: PLATFORMS.FACEBOOK,
-            platform_account_id: selectedAccount?.accountId,
-            status: "published",
-          })
-          .eq("id", post.id);
-
-        setSuccess("Post published successfully.");
+        const result = await res.json().catch(() => null);
+        if (!res.ok || !result) throw new Error(result?.error || "Could not confirm the result. Check History.");
+        setSuccess(result.status === "published" ? "Post published successfully." : "Facebook accepted the post. Check History for status.");
       }
 
+      delivery.current = null;
       setContent("");
       setFile(null);
       setUploadedMediaUrl(null);
@@ -277,11 +248,13 @@ export default function CreateContentPage() {
     } catch (err: any) {
       setError(err.message || "Something went wrong.");
     } finally {
+      sending.current = false;
       setSubmitting(false);
     }
   };
 
   const handleSaveDraft = async () => {
+    if (sending.current || submitting) return;
     if (!content.trim() && !file && !uploadedMediaUrl) {
       setError("Please add content or upload media.");
       return;
@@ -407,7 +380,7 @@ export default function CreateContentPage() {
                       type="date"
                       value={scheduledDate}
                       onChange={(e) => setScheduledDate(e.target.value)}
-                      min={new Date().toISOString().split("T")[0]}
+                      min={localScheduleFields(new Date()).date}
                       className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
                     />
                   </div>

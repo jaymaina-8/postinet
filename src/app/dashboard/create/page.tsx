@@ -1,5 +1,8 @@
 "use client";
 
+import { deliverToDestinations, type DestinationAttempt } from "@/lib/composer-delivery";
+import { localScheduleFields, scheduleFromLocalTime, tomorrowLocalDate } from "@/lib/schedule-time";
+import { prepareMediaUpload } from "@/lib/prepare-media-upload";
 import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import supabase from "@/lib/supabaseClient";
@@ -75,6 +78,8 @@ function Composer({ draftId }: { draftId: string | null }) {
   const [draftReady, setDraftReady] = useState(!draftId);
   const draftIds = useRef(new Map<string, { id: string; saved: boolean }>());
   const saving = useRef(false);
+  const sending = useRef(false);
+  const delivery = useRef<{ mode: PostMode; scheduledAt?: string; destinations: Map<string, DestinationAttempt> } | null>(null);
 
   useEffect(() => {
     if (!draftId) return;
@@ -136,10 +141,7 @@ function Composer({ draftId }: { draftId: string | null }) {
 
   useEffect(() => {
     if (scheduledDate && scheduledTime) return;
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    tomorrow.setHours(9, 0, 0, 0);
-    if (!scheduledDate) setScheduledDate(tomorrow.toISOString().split("T")[0]);
+    if (!scheduledDate) setScheduledDate(tomorrowLocalDate());
     if (!scheduledTime) setScheduledTime("09:00");
   }, [scheduledDate, scheduledTime]);
 
@@ -194,10 +196,7 @@ function Composer({ draftId }: { draftId: string | null }) {
     const uploaded: Array<{ url: string; type: "image" | "video" }> = [];
     for (let index = 0; index < filesToUpload.length; index += 1) {
       const selectedFile = filesToUpload[index];
-      const fileExt = selectedFile.name.split(".").pop() || "bin";
-      const fileName = `${session.user.id}/${Date.now()}-${index}-${Math.random().toString(36).slice(2)}.${fileExt}`;
-      const { data, error: signedError } = await supabase.storage.from("content").createSignedUploadUrl(fileName);
-      if (signedError || !data?.signedUrl) throw new Error(signedError?.message || "Failed to create upload URL.");
+      const data = await prepareMediaUpload(selectedFile);
 
       await new Promise<void>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
@@ -212,9 +211,8 @@ function Composer({ draftId }: { draftId: string | null }) {
         xhr.onerror = () => reject(new Error("Upload failed. Please try again."));
         xhr.send(selectedFile);
       });
-      const { data: publicUrlData } = supabase.storage.from("content").getPublicUrl(fileName);
       uploaded.push({
-        url: publicUrlData.publicUrl,
+        url: data.url,
         type: selectedFile.type.startsWith("video/") ? "video" : "image",
       });
     }
@@ -257,69 +255,45 @@ function Composer({ draftId }: { draftId: string | null }) {
 
   const createDraftPost = async (
     destination: Destination,
+    id: string,
     mediaUrl: string | null,
     mediaItems: Array<{ url: string; type: "image" | "video" }>,
   ) => {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) {
-      throw new Error("Please log in to create a post.");
-    }
-
-    const mediaType = file?.type?.startsWith("video/") || mediaUrl?.match(/\.(mp4|mov|webm|mkv|avi|m4v)(\?|#|$)/i)
-      ? "video"
-      : mediaUrl
-      ? "image"
-      : null;
-
     const isYouTubeDestination = destination.platform === PLATFORMS.YOUTUBE;
+    const isInstagramDestination = destination.platform === PLATFORMS.INSTAGRAM;
     const isTikTokDestination = destination.platform === PLATFORMS.TIKTOK;
-    const tiktokSettings = isTikTokDestination ? { mode: tiktokMode, privacyLevel: tiktokPrivacy || null, allowComment, allowDuet, allowStitch, brandContent, brandOrganic, isAigc, musicUsageConfirmed: musicConfirmed, consent: tiktokConsent } : null;
-    const payload = {
-      user_id: session.user.id,
-      content: isYouTubeDestination ? null : caption.trim() || null,
-      media_url: mediaUrl,
-      media_type: mediaType,
-      title: isYouTubeDestination ? title.trim() : null,
-      description: isYouTubeDestination ? description.trim() || null : null,
-      visibility: isYouTubeDestination ? visibility : null,
-      yt_upload_type: isYouTubeDestination ? uploadType : null,
-      platform: destination.platform,
-      platform_account_id: destination.accountId,
-      status: "draft",
-      scheduled_at: null,
-      published_at: null,
-      published_once: false,
-      media_items: isYouTubeDestination ? youtubeMedia(mediaItems) : destination.platform === PLATFORMS.INSTAGRAM ? mediaItems : null,
-      ...(isTikTokDestination ? {
-        publishing_mode: tiktokMode,
-        publishing_consent_at: tiktokConsent ? new Date().toISOString() : null,
-        tiktok_settings: tiktokSettings,
-      } : {}),
-    };
-
-    const { data, error: insertError } = await supabase
-      .from("posts")
-      .insert(payload)
-      .select()
-      .single();
-
-    if (insertError || !data) {
-      throw new Error(insertError?.message || "Failed to save post.");
-    }
-
-    return data;
+    const type = file?.type?.startsWith("video/") ||
+      mediaUrl?.match(/\.(mp4|mov|webm|mkv|avi|m4v)(\?|#|$)/i) ? "video" : "image";
+    const primary = mediaUrl ? [{ url: mediaUrl, type }] : [];
+    const response = await fetch("/api/posts/draft", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id,
+        platform: destination.platform,
+        accountId: destination.accountId,
+        editing: false,
+        prepareDelivery: true,
+        caption: caption.trim(),
+        title: title.trim(),
+        description: description.trim(),
+        visibility,
+        uploadType,
+        media: isYouTubeDestination ? youtubeMedia(mediaItems) : isInstagramDestination ? mediaItems : primary,
+        ...(isTikTokDestination ? {
+          tiktokSettings: {
+            mode: tiktokMode, privacyLevel: tiktokPrivacy || null, allowComment, allowDuet, allowStitch,
+            brandContent, brandOrganic, isAigc, musicUsageConfirmed: musicConfirmed, consent: tiktokConsent,
+          },
+        } : {}),
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.id) throw new Error(data.error || "Failed to save post.");
   };
 
   const validateSchedule = () => {
-    if (!scheduledDate || !scheduledTime) {
-      throw new Error("Please choose a date and time for scheduling.");
-    }
-    const scheduledAtDate = new Date(`${scheduledDate}T${scheduledTime}`);
-    const minScheduleTime = Date.now() + 2 * 60 * 1000;
-    if (Number.isNaN(scheduledAtDate.getTime()) || scheduledAtDate.getTime() < minScheduleTime) {
-      throw new Error("Scheduled time must be at least 2 minutes in the future.");
-    }
-    return scheduledAtDate.toISOString();
+    return scheduleFromLocalTime(scheduledDate, scheduledTime);
   };
 
   function youtubeMedia(media: Array<{ url: string; type: "image" | "video" }>) {
@@ -328,7 +302,7 @@ function Composer({ draftId }: { draftId: string | null }) {
   }
 
   const handleSaveDraft = async () => {
-    if (saving.current || submitting || uploading || thumbnailUploading || !draftReady) return;
+    if (saving.current || sending.current || submitting || uploading || thumbnailUploading || !draftReady) return;
     if (!selectedDestinations.length) {
       setError("Select a destination before saving a draft.");
       return;
@@ -375,7 +349,11 @@ function Composer({ draftId }: { draftId: string | null }) {
   };
 
   const handleSubmit = async (mode: PostMode) => {
-    if (draftId || saving.current || thumbnailUploading) return;
+    if (draftId || sending.current || saving.current || thumbnailUploading) return;
+    if (delivery.current && delivery.current.mode !== mode) {
+      setError("Finish the current submission in its original mode. Check History for any destination already sent.");
+      return;
+    }
     if (selectedDestinations.length === 0) {
       setError("Select at least one destination before publishing.");
       return;
@@ -412,6 +390,7 @@ function Composer({ draftId }: { draftId: string | null }) {
       return;
     }
 
+    sending.current = true;
     setSubmitting(true);
     setError(null);
     setSuccess(null);
@@ -425,99 +404,44 @@ function Composer({ draftId }: { draftId: string | null }) {
         mediaItems = uploaded.items;
       }
 
-      const createdPosts = await Promise.all(
-        selectedDestinations.map((destination) => createDraftPost(destination, mediaUrl || null, mediaItems))
-      );
-
-      if (mode === "schedule") {
-        const scheduledAt = validateSchedule();
-        for (const post of createdPosts) {
-          const res = await fetch("/api/schedule", {
+      const batch = delivery.current ?? {
+        mode, scheduledAt: mode === "schedule" ? validateSchedule() : undefined,
+        destinations: new Map<string, DestinationAttempt>(),
+      };
+      delivery.current = batch;
+      const { completed, incomplete } = await deliverToDestinations(
+        selectedDestinations,
+        batch.destinations,
+        (destination, id) => createDraftPost(destination, id, mediaUrl || null, mediaItems),
+        async (destination, id) => {
+          const response = await fetch(mode === "schedule" ? "/api/schedule" : `/api/${destination.platform}/post`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              postId: post.id,
-              scheduledAt,
-              platform: post.platform,
-            }),
+            body: JSON.stringify({ postId: id, platform: destination.platform, scheduledAt: batch.scheduledAt }),
           });
+          const body = await response.json().catch(() => null);
+          if (!response.ok || !body) throw new Error(body?.error || "Could not confirm the result. Check History.");
+          if (mode === "schedule") return "scheduled";
+          if (body.status === "failed") return "provider reported a failure. Check History";
+          if (body.status === "published") return "published";
+          return body.message || "accepted. Check History for status";
+        },
+      );
 
-          if (!res.ok) {
-            const body = await res.json().catch(() => ({}));
-            throw new Error(body.error || "Failed to schedule post.");
-          }
-        }
-
-        const destinationNames = selectedDestinations
-          .map((dest) => dest.platform === PLATFORMS.FACEBOOK ? "Facebook" : dest.platform === PLATFORMS.INSTAGRAM ? "Instagram" : dest.platform === PLATFORMS.TIKTOK ? "TikTok" : "YouTube")
-          .join(" + ");
-        setSuccess(`Post scheduled for ${destinationNames}.`);
+      if (completed.length) setSuccess(completed.join(" · "));
+      if (incomplete.length) {
+        setError(`${incomplete.join(" · ")}. Retrying uses the original saved posts. Check History before starting a new submission.`);
+        return;
+      }
+      if ([...batch.destinations.values()].some((attempt) => !attempt.result)) {
+        setError("Some destinations still need attention. Reselect them to resume or check History.");
+        return;
+      }
+      delivery.current = null;
+      if (mode === "schedule") {
         router.push("/dashboard/schedule");
         return;
       }
-
-      for (const post of createdPosts) {
-        if (post.platform === PLATFORMS.YOUTUBE) {
-          const res = await fetch("/api/youtube/post", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ postId: post.id }),
-          });
-
-          if (!res.ok) {
-            const body = await res.json().catch(() => ({}));
-            throw new Error(body.error || "Failed to publish YouTube video.");
-          }
-        } else if (post.platform === PLATFORMS.FACEBOOK) {
-          const res = await fetch("/api/facebook/post", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              postId: post.id,
-            }),
-          });
-
-          if (!res.ok) {
-            const body = await res.json().catch(() => ({}));
-            await supabase
-              .from("posts")
-              .update({ status: "failed" })
-              .eq("id", post.id);
-            throw new Error(body.error || "Failed to publish post.");
-          }
-
-          await res.json();
-        } else if (post.platform === PLATFORMS.INSTAGRAM) {
-          const destination = selectedDestinations.find(
-            (item) => item.platform === PLATFORMS.INSTAGRAM && item.accountId === post.platform_account_id,
-          );
-          if (!destination || !mediaUrl) throw new Error("Instagram destination or media is missing.");
-          const mediaType = file?.type?.startsWith("video/") ? "video" : "image";
-          const res = await fetch("/api/instagram/post", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              postId: post.id,
-              accountId: destination.recordId,
-              caption: caption.trim(),
-              media: mediaItems.length ? mediaItems : [{ url: mediaUrl, type: mediaType }],
-            }),
-          });
-          if (!res.ok) {
-            const body = await res.json().catch(() => ({}));
-            throw new Error(body.error || "Failed to publish Instagram post.");
-          }
-        } else if (post.platform === PLATFORMS.TIKTOK) {
-          const res = await fetch("/api/tiktok/post", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ postId: post.id }) });
-          const body = await res.json().catch(() => ({})); if (!res.ok) throw new Error(body.error || "Failed to send video to TikTok.");
-          if (body.message) setSuccess(body.message);
-        }
-      }
-
-      const destinationNames = selectedDestinations
-        .map((dest) => dest.platform === PLATFORMS.FACEBOOK ? "Facebook" : dest.platform === PLATFORMS.INSTAGRAM ? "Instagram" : dest.platform === PLATFORMS.TIKTOK ? "TikTok" : "YouTube")
-        .join(" + ");
-      setSuccess(`Post sent to ${destinationNames}.`);
 
       setTitle("");
       setDescription("");
@@ -531,6 +455,7 @@ function Composer({ draftId }: { draftId: string | null }) {
     } catch (err: any) {
       setError(err.message || "Something went wrong.");
     } finally {
+      sending.current = false;
       setSubmitting(false);
     }
   };
@@ -540,7 +465,7 @@ function Composer({ draftId }: { draftId: string | null }) {
       <div className="max-w-6xl mx-auto pt-4 pb-8 space-y-6 sm:pt-5">
         <div>
           <h1 className="text-3xl font-semibold text-white">{draftId ? "Edit draft" : "Create post"}</h1>
-          <p className="text-zinc-400">Upload once, publish exactly once.</p>
+          <p className="text-zinc-400">Publish or schedule for your selected accounts.</p>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-[1.2fr_0.8fr] gap-6">
@@ -720,7 +645,7 @@ function Composer({ draftId }: { draftId: string | null }) {
                       type="date"
                       value={scheduledDate}
                       onChange={(e) => setScheduledDate(e.target.value)}
-                      min={new Date().toISOString().split("T")[0]}
+                      min={localScheduleFields(new Date()).date}
                       className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
                     />
                   </div>

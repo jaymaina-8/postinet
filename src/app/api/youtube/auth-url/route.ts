@@ -1,7 +1,8 @@
+import { limitApi } from "@/lib/api-limits";
 import { NextRequest, NextResponse } from 'next/server';
 import { getYouTubeAuthUrl, validateYouTubeEnv } from '@/lib/youtube/oauth';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
-import { createOAuthState, createPkcePair, OAUTH_COOKIE_MAX_AGE } from '@/lib/oauth/flow';
+import { createBoundOAuthState, createPkcePair, OAUTH_COOKIE_MAX_AGE, providerOAuthCookieOptions, validateProviderRedirectUri } from '@/lib/oauth/flow';
 
 /**
  * GET: Generate YouTube OAuth authorization URL
@@ -16,43 +17,31 @@ export async function GET(req: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+  const limited = limitApi("youtube/auth-url", user.id, 12);
+  if (limited) return limited;
 
     // Validate environment variables (will throw if missing)
-    try {
-      validateYouTubeEnv();
-    } catch (envError: any) {
-      return NextResponse.json(
-        { error: envError.message || 'YouTube OAuth not configured' },
-        { status: 500 }
-      );
-    }
+    validateYouTubeEnv();
 
     const appUrl =
       process.env.NEXT_PUBLIC_APP_URL?.trim()?.replace(/\/$/, '') || req.nextUrl.origin;
-    let redirectUri = process.env.YOUTUBE_REDIRECT_URI?.trim();
-    if (!redirectUri) {
-      redirectUri = `${appUrl}/api/youtube/exchange`;
-    }
+    const callbackPath = '/api/youtube/exchange';
+    const redirectUri = validateProviderRedirectUri(
+      process.env.YOUTUBE_REDIRECT_URI?.trim() || `${appUrl}${callbackPath}`, req.nextUrl.origin, callbackPath);
 
-    const state = createOAuthState();
+    const { state, cookieValue } = createBoundOAuthState("youtube", user.id, process.env.GOOGLE_CLIENT_SECRET?.trim() || "");
     const pkce = createPkcePair();
     const authUrl = getYouTubeAuthUrl(redirectUri, { state, codeChallenge: pkce.challenge });
     const response = NextResponse.json({ url: authUrl });
     const cookieOptions = {
-      httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' as const,
-      path: '/api/youtube', maxAge: OAUTH_COOKIE_MAX_AGE,
+      ...providerOAuthCookieOptions("youtube"), maxAge: OAUTH_COOKIE_MAX_AGE,
     };
-    response.cookies.set('postinet_yt_oauth_state', state, cookieOptions);
+    response.cookies.set('postinet_yt_oauth_state', cookieValue, cookieOptions);
     response.cookies.set('postinet_yt_pkce', pkce.verifier, cookieOptions);
+    response.headers.set("Cache-Control", "no-store");
     return response;
-  } catch (error: any) {
-    console.error('Error generating YouTube OAuth URL:', error);
-    return NextResponse.json(
-      {
-        error: error.message || 'Failed to generate YouTube OAuth URL',
-      },
-      { status: 500 }
-    );
+  } catch {
+    return NextResponse.json({ error: "YouTube authorization is unavailable. Check the callback configuration and try again." }, { status: 500 });
   }
 }
 

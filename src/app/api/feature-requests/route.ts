@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/supabaseAdmin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { boundedBody, limitApi } from "@/lib/api-limits";
 
 /**
  * GET /api/feature-requests
@@ -21,6 +22,8 @@ export async function GET() {
     if (!(profile as { is_admin?: boolean } | null)?.is_admin) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+    const limited = limitApi("feature-admin", user.id, 30);
+    if (limited) return limited;
 
     const { data, error } = await supabaseAdmin
       .from("feature_requests")
@@ -28,7 +31,7 @@ export async function GET() {
       .order("created_at", { ascending: false });
 
     if (error) {
-      console.error("[feature-requests] select error:", error);
+      console.error("feature_requests.read_failed");
       return NextResponse.json(
         { error: "Failed to load requests" },
         { status: 500 }
@@ -46,7 +49,7 @@ export async function GET() {
       }))
     );
   } catch (e) {
-    console.error("[feature-requests] GET error:", e);
+    console.error("feature_requests.read_failed");
     return NextResponse.json(
       { error: "Something went wrong" },
       { status: 500 }
@@ -62,14 +65,17 @@ export async function GET() {
  */
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
+    const limited = limitApi("public-feedback", "instance", 30);
+    if (limited) return limited;
+    const body = JSON.parse(new TextDecoder().decode(await boundedBody(req, 12_288)));
+    if (!body || typeof body !== "object") return NextResponse.json({ error: "Invalid feature request." }, { status: 400 });
     const title = typeof body.title === "string" ? body.title.trim() : "";
     const details = typeof body.details === "string" ? body.details.trim() : null;
     const category = typeof body.category === "string" ? body.category.trim() : null;
 
-    if (!title) {
+    if (!title || title.length > 160 || (details?.length ?? 0) > 4000 || (category?.length ?? 0) > 80) {
       return NextResponse.json(
-        { error: "Title is required" },
+        { error: "Enter a title and keep the request within the length limits." },
         { status: 400 }
       );
     }
@@ -86,7 +92,7 @@ export async function POST(req: NextRequest) {
       .single();
 
     if (error) {
-      console.error("[feature-requests] insert error:", error);
+      console.error("feature_requests.write_failed");
       return NextResponse.json(
         { error: "Failed to save request" },
         { status: 500 }
@@ -102,7 +108,10 @@ export async function POST(req: NextRequest) {
       createdAt: data.created_at,
     });
   } catch (e) {
-    console.error("[feature-requests] error:", e);
+    if (e instanceof RangeError || e instanceof SyntaxError) {
+      return NextResponse.json({ error: "Invalid feature request." }, { status: e instanceof RangeError ? 413 : 400 });
+    }
+    console.error("feature_requests.write_failed");
     return NextResponse.json(
       { error: "Something went wrong" },
       { status: 500 }

@@ -1,9 +1,10 @@
+import { limitApi } from "@/lib/api-limits";
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/supabaseAdmin";
 import { PLATFORMS } from "@/lib/platforms";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { refreshYouTubeAccessToken } from "@/lib/youtube/client";
-import { YouTubeUploadUncertain, uploadYouTubeVideo } from "@/lib/youtube/upload";
+import { refreshYouTubeAccessToken, YouTubeRefreshError } from "@/lib/youtube/client";
+import { YouTubeUploadRejected, YouTubeUploadUncertain, uploadYouTubeVideo } from "@/lib/youtube/upload";
 
 /**
  * POST: Publish a YouTube video
@@ -11,12 +12,16 @@ import { YouTubeUploadUncertain, uploadYouTubeVideo } from "@/lib/youtube/upload
  */
 import { youtubeVideoId } from "@/lib/youtube/post-state";
 import { publishingUnavailable } from "@/lib/publishing-policy";
+import { getProviderCredential, updateOwnedYouTubeCredential } from "@/lib/provider-credentials";
+import { canRetryPublication } from "@/lib/publication-status";
+import { publishingFailure, savePublishingAttempt } from "@/lib/publishing-attempt";
+import { ownedMediaUrl } from "@/lib/owned-media";
 
 export async function POST(req: NextRequest) {
   const unavailable = publishingUnavailable();
   if (unavailable) return unavailable;
-  let accepted = false;
-  let claim: { postId: string; userId: string } | undefined;
+  let accepted: Record<string, unknown> | undefined;
+  let claim: Parameters<typeof savePublishingAttempt>[0] | undefined;
   try {
     const supabase = await createSupabaseServerClient();
     const {
@@ -25,6 +30,8 @@ export async function POST(req: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+  const limited = limitApi("youtube/post", user.id, 12);
+  if (limited) return limited;
 
     const body = await req.json();
     const postId = typeof body?.postId === "string" ? body.postId : null;
@@ -36,7 +43,7 @@ export async function POST(req: NextRequest) {
     const { data: post, error: postError } = await supabaseAdmin
       .from("posts")
       .select(
-        "id, user_id, platform, platform_account_id, media_url, media_items, title, description, visibility, status, published_once, provider_post_id, youtube_video_id, platform_post_id"
+        "id, user_id, platform, platform_account_id, media_url, media_items, title, description, visibility, status, published_once, provider_post_id, youtube_video_id, platform_post_id, provider_status,updated_at"
       )
       .eq("id", postId)
       .eq("user_id", user.id)
@@ -51,11 +58,13 @@ export async function POST(req: NextRequest) {
     }
 
     if (post.published_once || youtubeVideoId(post)) {
-      return NextResponse.json({ success: true, videoId: youtubeVideoId(post) });
+      return NextResponse.json({ success: true, videoId: youtubeVideoId(post), status: post.status });
     }
 
-    if (!post.media_url) {
-      return NextResponse.json({ error: "Video file is required" }, { status: 400 });
+    if (post.status === "failed" && !canRetryPublication(post)) return NextResponse.json({ error: "Review the previous YouTube upload in History." }, { status: 409 });
+
+    if (!ownedMediaUrl(post.media_url, user.id)) {
+      return NextResponse.json({ error: "Choose a video uploaded to your Postinet account." }, { status: 400 });
     }
 
     if (!post.title) {
@@ -64,42 +73,46 @@ export async function POST(req: NextRequest) {
 
     const { data: account, error: accountError } = await supabaseAdmin
       .from("platform_accounts")
-      .select("id, refresh_token")
+      .select("id, platform_account_id")
       .eq("user_id", user.id)
       .eq("platform", PLATFORMS.YOUTUBE)
       .eq("platform_account_id", post.platform_account_id)
       .maybeSingle();
 
-    if (accountError || !account?.refresh_token) {
+    if (accountError || !account) {
       return NextResponse.json({ error: "YouTube account not connected" }, { status: 400 });
     }
+    const credential = await getProviderCredential({ userId: user.id, platform: "youtube", destinationId: account.platform_account_id });
+    if (!credential.refreshToken) return NextResponse.json({ error: "YouTube account not connected" }, { status: 400 });
 
-    const { data: claimed, error: claimError } = await supabaseAdmin
+    const claimQuery = supabaseAdmin
       .from("posts")
-      .update({ status: "publishing" })
+      .update({ status: "publishing", provider_status: "preparing", error_message: null, updated_at: new Date().toISOString() })
       .eq("id", postId)
       .eq("user_id", user.id)
       .eq("platform", PLATFORMS.YOUTUBE)
       .eq("platform_account_id", post.platform_account_id)
       .eq("published_once", false)
       .is("provider_post_id", null).is("youtube_video_id", null).is("platform_post_id", null)
-      .in("status", ["draft", "failed"])
+      .in("status", ["draft", "failed"]);
+    const { data: claimed, error: claimError } = await (post.updated_at
+      ? claimQuery.eq("updated_at", post.updated_at) : claimQuery.is("updated_at", null))
       .select("id")
       .maybeSingle();
     if (claimError || !claimed) {
       return NextResponse.json({ error: "Post is unavailable for publishing" }, { status: 409 });
     }
-    claim = { postId, userId: user.id };
+    claim = { id: postId, user_id: user.id, platform: PLATFORMS.YOUTUBE, platform_account_id: account.platform_account_id };
 
-    const { accessToken, expiresIn } = await refreshYouTubeAccessToken(account.refresh_token);
+    const { accessToken, expiresIn, refreshToken } = await refreshYouTubeAccessToken(credential.refreshToken);
     const tokenExpiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
 
-    await supabaseAdmin
-      .from("platform_accounts")
-      .update({ access_token: accessToken, token_expires_at: tokenExpiresAt })
-      .eq("id", account.id)
-      .eq("user_id", user.id);
+    await updateOwnedYouTubeCredential(user.id, credential, {
+      access_token: accessToken, token_expires_at: tokenExpiresAt,
+      ...(refreshToken ? { refresh_token: refreshToken } : {}),
+    });
 
+    await savePublishingAttempt(claim, { provider_status: "submitting" });
     const uploadResult = await uploadYouTubeVideo({
       accessToken,
       title: post.title,
@@ -107,34 +120,28 @@ export async function POST(req: NextRequest) {
       visibility: (post.visibility || "private") as "public" | "unlisted" | "private",
       mediaUrl: post.media_url,
     });
-    accepted = true;
-    const acceptedAt = new Date().toISOString();
-    const { error: acceptanceError } = await supabaseAdmin.from("posts").update({
+    accepted = {
       status: "publishing",
+      provider_status: "processing",
       published_once: true,
       provider_post_id: uploadResult.videoId,
       platform_post_id: uploadResult.videoId,
       youtube_video_id: uploadResult.videoId,
       yt_upload_status: "uploaded",
       yt_last_checked_at: null,
-      updated_at: acceptedAt,
-    }).eq("id", post.id).eq("user_id", user.id).eq("status", "publishing");
-    if (acceptanceError) throw new Error("YouTube accepted the upload but the receipt could not be saved.");
+    };
+    await savePublishingAttempt(claim, accepted);
     return NextResponse.json({ success: true, videoId: uploadResult.videoId, uploadStatus: "uploaded" });
-  } catch (error: any) {
-    console.error("YouTube post error:", error);
-    if (claim) {
-      await supabaseAdmin
-        .from("posts")
-        .update({ status: accepted || error instanceof YouTubeUploadUncertain ? "publishing" : "failed", error_message: error.message || "Failed to post to YouTube" })
-        .eq("id", claim.postId)
-        .eq("user_id", claim.userId)
-        .eq("status", "publishing")
-        .eq("published_once", false);
-    }
+  } catch (error) {
+    const uncertain = Boolean(accepted) || error instanceof YouTubeUploadUncertain;
+    const known = error instanceof YouTubeRefreshError || error instanceof YouTubeUploadRejected;
+    const reconnect = error instanceof YouTubeRefreshError && error.reconnectRequired || error instanceof YouTubeUploadRejected && error.httpStatus === 401;
+    const failure = publishingFailure(uncertain, known ? error.message : "YouTube could not upload this video. Check the connection and video before retrying.",
+      reconnect ? "reconnect_required" : undefined);
+    if (claim) await savePublishingAttempt(claim, accepted ?? failure).catch(() => {});
     return NextResponse.json(
-      { error: error.message || "Failed to post to YouTube" },
-      { status: 500 }
+      { error: failure.error_message },
+      { status: uncertain || reconnect ? 409 : error instanceof YouTubeUploadRejected && error.httpStatus === 429 ? 429 : 502 }
     );
   }
 }
