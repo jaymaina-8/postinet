@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import type { NextRequest } from "next/server";
+import { ReconciliationError } from "../src/lib/reconciliation-error.ts";
 
 type Row = Record<string, any>;
 type Report = Record<string, any>;
@@ -12,6 +13,7 @@ test("scheduler claims and recovery against a mocked PostgREST queue", async (t)
   const checks: string[] = [];
   const jobs: Array<() => Promise<void>> = [];
   const reports = new Map<string, Report>();
+  const warnings: Report[] = [];
   const now = Date.now();
   const old = new Date(now - 86_400_000).toISOString();
   let onDue: (() => void) | undefined;
@@ -42,6 +44,11 @@ test("scheduler claims and recovery against a mocked PostgREST queue", async (t)
     },
     check: async (post: Row) => {
       checks.push(post.id);
+      if (post.id === "revoked-youtube") {
+        post.provider_receipt = { youtube: { statusCheckPaused: true } };
+        rows.find((row) => row.id === post.id)!.provider_receipt = post.provider_receipt;
+        throw new ReconciliationError("reconnect_required", "mock sensitive provider response");
+      }
       return { status: "published", transitioned: true };
     },
     db: {
@@ -66,6 +73,9 @@ test("scheduler claims and recovery against a mocked PostgREST queue", async (t)
           not(key: string, _operator: string, expected: unknown) { filters.push((post) => value(post, key) !== expected); return query; },
           lte(key: string, until: string) { filters.push((post) => Boolean(value(post, key)) && value(post, key) <= until); return query; },
           or(filter: string) {
+            if (filter.startsWith("provider_receipt->youtube->>statusCheckPaused.")) {
+              filters.push((post) => post.provider_receipt?.youtube?.statusCheckPaused !== true);
+            }
             if (filter.startsWith("provider_status")) filters.push((post) => post.provider_status !== "outcome_unknown");
             if (filter.startsWith("updated_at.lt.")) {
               const threshold = filter.slice("updated_at.lt.".length).split(",")[0];
@@ -140,11 +150,13 @@ test("scheduler claims and recovery against a mocked PostgREST queue", async (t)
   const env = { NODE_ENV: "production", PUBLISHING_ENABLED: "true", VERCEL_ENV: "production", CRON_SECRET: "mock", TIKTOK_DIRECT_POST_ENABLED: "false", TIKTOK_UPLOAD_ENABLED: "false" };
   const prior = Object.entries(env).map(([key]) => [key, process.env[key]] as const);
   const originalInfo = console.info;
+  const originalWarn = console.warn;
   const originalNow = Date.now;
   const reset = (...posts: Row[]) => {
     rows.splice(0, rows.length, ...posts);
     deliveries.length = 0;
     checks.length = 0;
+    warnings.length = 0;
     clock = now;
   };
   try {
@@ -154,6 +166,7 @@ test("scheduler claims and recovery against a mocked PostgREST queue", async (t)
       const entry = JSON.parse(message);
       if (entry.event === "scheduler.completed") reports.set(entry.run_id, entry);
     };
+    console.warn = (message) => warnings.push(JSON.parse(message));
     const cron = await import("../src/app/api/cron/publish-scheduled/route.ts");
     const invoke = (secret = "mock") => cron.POST(new Request("http://mock/api/cron", { method: "POST", headers: { Authorization: `Bearer ${secret}` } }));
     const enqueue = async () => {
@@ -293,6 +306,7 @@ test("scheduler claims and recovery against a mocked PostgREST queue", async (t)
       const normal = await run();
       assert.equal(normal.due_count, 0);
       assert.equal(normal.reconciliation.checked, 4);
+      assert.equal(normal.reconciliation.deferred, 0);
       assert.equal(checks.length, 4);
       databaseDown = true;
       const outage = await run();
@@ -301,8 +315,21 @@ test("scheduler claims and recovery against a mocked PostgREST queue", async (t)
       assert.equal(outage.reconciliation.checked, 4);
       assert.deepEqual(deliveries, []);
     });
+    await t.test("a paused YouTube receipt is skipped on later runs after a sanitized warning", async () => {
+      reset(row("revoked-youtube", { status: "publishing", platform: "youtube", youtube_video_id: "accepted" }));
+      const failed = await run();
+      assert.equal(failed.reconciliation.deferred, 1);
+      assert.deepEqual(warnings, [{
+        event: "scheduler.reconciliation_deferred", run_id: failed.run_id, platform: "youtube", category: "reconnect_required",
+      }]);
+      const followUp = await run();
+      assert.equal(followUp.reconciliation.deferred, 0);
+      assert.deepEqual(checks, ["revoked-youtube"]);
+      assert.deepEqual(deliveries, []);
+    });
   } finally {
     console.info = originalInfo;
+    console.warn = originalWarn;
     Date.now = originalNow;
     hooks.deregister();
     Reflect.deleteProperty(mocked, "schedulerFixture");
