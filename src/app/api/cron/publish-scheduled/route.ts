@@ -15,6 +15,7 @@ import { tikTokDirectPostEnabled, tikTokUploadEnabled } from '@/lib/tiktok/confi
 import { getProviderCredential, updateOwnedYouTubeCredential } from '@/lib/provider-credentials';
 import { publishingUnavailable } from '@/lib/publishing-policy';
 import { ownedMediaUrl } from '@/lib/owned-media';
+import { ReconciliationError } from '@/lib/reconciliation-error';
 
 const batchSize = 8;
 const runBudgetMs = 240_000;
@@ -35,7 +36,7 @@ function isAuthorized(request: Request, secret: string) {
   return received.length === expected.length && timingSafeEqual(received, expected);
 }
 
-async function reconcileAccepted() {
+async function reconcileAccepted(runId: string) {
   const cutoff = new Date(Date.now() - 60_000).toISOString();
   const meta = async (platform: 'facebook' | 'instagram') => {
     const { data, error } = await supabaseAdmin.from('posts').select(metaPublicationFields)
@@ -43,7 +44,7 @@ async function reconcileAccepted() {
       .not(platform === 'facebook' ? 'provider_post_id' : 'provider_container_id', 'is', null)
       .or('provider_last_checked_at.is.null,provider_last_checked_at.lt.' + cutoff)
       .order('provider_last_checked_at', { ascending: true, nullsFirst: true }).order('id').limit(1).abortSignal(dbTimeout());
-    if (error) throw error;
+    if (error) throw new ReconciliationError('candidate_query', 'Could not select Meta reconciliation candidates.');
     if (!data?.[0]) return null;
     const result = await reconcileMetaPublication(data[0]);
     return { status: result.status, transitioned: result.status === 'published' };
@@ -53,9 +54,10 @@ async function reconcileAccepted() {
       .eq('platform', 'youtube').in('status', ['publishing', 'published'])
       .or('youtube_video_id.not.is.null,provider_post_id.not.is.null,platform_post_id.not.is.null')
       .or('status.eq.publishing,provider_receipt->youtube->>thumbnailStatus.eq.applying,provider_receipt->youtube->>thumbnailStatus.eq.waiting')
+      .or('provider_receipt->youtube->>statusCheckPaused.is.null,provider_receipt->youtube->>statusCheckPaused.neq.true')
       .or('yt_last_checked_at.is.null,yt_last_checked_at.lt.' + cutoff)
       .order('yt_last_checked_at', { ascending: true, nullsFirst: true }).order('id').limit(1).abortSignal(dbTimeout());
-    if (pending.error) throw pending.error;
+    if (pending.error) throw new ReconciliationError('candidate_query', 'Could not select YouTube reconciliation candidates.');
     const post = pending.data?.[0];
     return post ? await reconcileYouTube(post) : null;
   };
@@ -64,12 +66,21 @@ async function reconcileAccepted() {
       .eq('platform', 'tiktok').eq('status', 'publishing').not('provider_post_id', 'is', null)
       .or('provider_last_checked_at.is.null,provider_last_checked_at.lt.' + cutoff)
       .order('provider_last_checked_at', { ascending: true, nullsFirst: true }).order('id').limit(1).abortSignal(dbTimeout());
-    if (pending.error) throw pending.error;
+    if (pending.error) throw new ReconciliationError('candidate_query', 'Could not select TikTok reconciliation candidates.');
     if (!pending.data?.[0]) return null;
     const result = await reconcileTikTokPost(pending.data[0]);
     return { ...result, status: ['published', 'failed'].includes(result.status) ? result.status : 'publishing' };
   };
-  const results = await Promise.allSettled([meta('facebook'), meta('instagram'), youtube(), tiktok()]);
+  const tasks = { facebook: () => meta('facebook'), instagram: () => meta('instagram'), youtube, tiktok };
+  const results = await Promise.allSettled(Object.entries(tasks).map(async ([platform, check]) => {
+    try {
+      return await check();
+    } catch (error) {
+      console.warn(JSON.stringify({ event: 'scheduler.reconciliation_deferred', run_id: runId, platform,
+        category: error instanceof ReconciliationError ? error.category : 'status_check' }));
+      throw error;
+    }
+  }));
   const completed = results.flatMap((item) => item.status === 'fulfilled' && item.value ? [item.value] : []);
   return {
     checked: completed.length, published: completed.filter((item) => item.transitioned).length,
@@ -245,7 +256,7 @@ async function runScheduler(runId: string) {
     recovery: null as Awaited<ReturnType<typeof recoverInterrupted>> | null,
   };
   let ok = true;
-  const maintenance = Promise.allSettled([reconcileAccepted(), recoverInterrupted()]);
+  const maintenance = Promise.allSettled([reconcileAccepted(runId), recoverInterrupted()]);
   try {
     const direct = tikTokDirectPostEnabled();
     const inbox = tikTokUploadEnabled();

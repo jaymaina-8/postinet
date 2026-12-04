@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import { previewImage, youtubeOutcome } from "../src/lib/youtube/post-state.ts";
+import { YouTubeRefreshError } from "../src/lib/youtube/client.ts";
 
 test("YouTube outcome and feed previews handle missing and terminal provider data", () => {
   for (const [processing, upload, status] of [
@@ -38,6 +39,7 @@ test("reconciliation claims once, refreshes destination token, waits for Shorts 
   let channelId = "channel";
   let temporary = false;
   let failThumbnail = true;
+  let revoked = false;
   let thumbnailCalls = 0;
   let refreshCalls = 0;
   const mock = {
@@ -65,6 +67,7 @@ test("reconciliation claims once, refreshes destination token, waits for Shorts 
     refresh: async (value: string) => {
       assert.equal(value, "owner-refresh");
       refreshCalls++;
+      if (revoked) throw new YouTubeRefreshError(true);
       return { accessToken: "owner-access", expiresIn: 3600 };
     },
     status: async (token: string, id: string) => {
@@ -86,7 +89,9 @@ test("reconciliation claims once, refreshes destination token, waits for Shorts 
   const mocks = {
     "@/lib/supabaseAdmin": "export default globalThis.youtubeTest",
     "@/lib/publishing-policy": "export const publishingAllowed = () => true",
-    "./client": "export const fetchYouTubeVideoStatus = globalThis.youtubeTest.status; export const refreshYouTubeAccessToken = globalThis.youtubeTest.refresh",
+    "./client": `export { YouTubeRefreshError } from "${new URL("../src/lib/youtube/client.ts", import.meta.url).href}";
+      export const fetchYouTubeVideoStatus = globalThis.youtubeTest.status;
+      export const refreshYouTubeAccessToken = globalThis.youtubeTest.refresh;`,
     "./upload": "export const setYouTubeThumbnail = globalThis.youtubeTest.thumbnail",
   };
   const hooks = registerHooks({
@@ -108,7 +113,8 @@ test("reconciliation claims once, refreshes destination token, waits for Shorts 
 
     processing = "succeeded";
     temporary = true;
-    await assert.rejects(reconcileYouTube(structuredClone(post), { manual: true }), /quota/);
+    await assert.rejects(reconcileYouTube(structuredClone(post), { manual: true }), { category: "provider_status" });
+    assert.equal(post.provider_receipt.youtube.statusCheckPaused, undefined);
     assert.equal(post.provider_receipt.youtube.thumbnailStatus, "waiting");
     assert.equal(thumbnailCalls, 0);
     await reconcileYouTube(structuredClone(post), { manual: true });
@@ -122,8 +128,34 @@ test("reconciliation claims once, refreshes destination token, waits for Shorts 
     assert.equal(post.provider_receipt.youtube.thumbnailStatus, "applied");
     assert.equal(post.provider_receipt.olderReceipt, "preserved");
 
+    post.status = "publishing";
+    post.provider_post_id = "accepted";
+    post.platform_post_id = "accepted";
+    post.yt_last_checked_at = "2000-01-01T00:00:00Z";
+    Object.assign(account, { token_expires_at: "2000-01-01T00:00:00Z" });
+    revoked = true;
+    await assert.rejects(reconcileYouTube(structuredClone(post)), { category: "reconnect_required" });
+    assert.equal(post.provider_receipt.youtube.statusCheckPaused, true);
+    assert.match(post.provider_receipt.youtube.statusError, /Reconnect/);
+    assert.equal(post.status, "publishing");
+    assert.equal(post.youtube_video_id, "accepted");
+    assert.equal(post.provider_post_id, "accepted");
+    assert.equal(post.platform_post_id, "accepted");
+    assert.equal(post.provider_receipt.olderReceipt, "preserved");
+    const failedRefreshCalls = refreshCalls;
+    post.yt_last_checked_at = "2000-01-01T00:00:00Z";
+    assert.equal(await reconcileYouTube(structuredClone(post)), undefined);
+    assert.equal(refreshCalls, failedRefreshCalls);
+    revoked = false;
+    await reconcileYouTube(structuredClone(post), { manual: true });
+    assert.equal(refreshCalls, failedRefreshCalls + 1);
+    assert.equal(post.status, "published");
+    assert.equal(post.provider_receipt.youtube.statusCheckPaused, undefined);
+    assert.equal(post.provider_receipt.youtube.statusError, undefined);
+
     channelId = "different-channel";
     await assert.rejects(reconcileYouTube(structuredClone(post), { manual: true, retry: true }), /different channel/);
+    assert.equal(post.provider_receipt.youtube.statusCheckPaused, true);
     assert.equal(thumbnailCalls, 2);
     assert.equal(post.youtube_video_id, "accepted");
   } finally {
