@@ -27,6 +27,21 @@ function uniq<T>(arr: T[]): T[] {
   return Array.from(new Set(arr));
 }
 
+function profileRequestFailed(operation: "read" | "save", status: number, code: string | undefined) {
+  console.error("Onboarding profile request failed", { operation, status, code });
+  if (status === 0 || status === 502 || status === 503 || status === 504) {
+    return NextResponse.json(
+      { error: "Onboarding is temporarily unavailable. Please try again in a moment." },
+      { status: 503 }
+    );
+  }
+
+  return NextResponse.json(
+    { error: operation === "save" ? "Could not save your onboarding answers. Please try again." : "Could not load your onboarding answers." },
+    { status: 500 }
+  );
+}
+
 export async function GET() {
   const supabase = await createSupabaseServerClient();
   const {
@@ -37,7 +52,7 @@ export async function GET() {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 
-  const { data, error } = await supabase
+  const { data, error, status } = await supabase
     .from("user_profile")
     .select(
       "onboarding_complete,onboarding_platforms,onboarding_frequency,onboarding_goal,onboarding_creation_style,onboarding_testing,onboarding_completed_at,onboarded"
@@ -46,7 +61,7 @@ export async function GET() {
     .maybeSingle();
 
   if (error) {
-    return NextResponse.json({ error: "The request could not be completed." }, { status: 500 });
+    return profileRequestFailed("read", status, error.code);
   }
 
   const row = (data ?? {}) as Partial<OnboardingRow> & { onboarded?: boolean | null };
@@ -145,9 +160,9 @@ export async function POST(req: Request) {
     onboarded: true,
   };
 
-  const { error } = await supabase.from("user_profile").upsert(write);
+  const { error, status } = await supabase.from("user_profile").upsert(write);
   if (error) {
-    return NextResponse.json({ error: "The request could not be completed." }, { status: 500 });
+    return profileRequestFailed("save", status, error.code);
   }
 
   return NextResponse.json({ ok: true });

@@ -6,6 +6,7 @@ import type { NextRequest } from "next/server";
 test("application handlers share the verified session across onboarding, uploads and admin access", async () => {
   let viewer: string | null = null;
   let profile: Record<string, unknown> | undefined;
+  let profileSaveAvailable = true;
   let signedPath = "";
   let adminReads = 0;
   const posts = [
@@ -27,7 +28,11 @@ test("application handlers share the verified session across onboarding, uploads
         },
         maybeSingle: async () => ({ data: profile?.id === identity ? profile : null }),
         single: async () => ({ data: { is_admin: identity === "administrator" } }),
-        upsert: async (values: Record<string, unknown>) => { profile = values; return { error: null }; },
+        upsert: async (values: Record<string, unknown>) => {
+          if (!profileSaveAvailable) return { error: { code: "", message: "Internal fixture detail" }, status: 503 };
+          profile = values;
+          return { error: null, status: 201 };
+        },
         order: () => query,
         then(resolve: (value: unknown) => void) {
           if (table === "posts") {
@@ -86,6 +91,24 @@ test("application handlers share the verified session across onboarding, uploads
     viewer = "ordinary";
     assert.equal((await complete(null)).status, 400);
     assert.equal((await complete({ platforms: ["a".repeat(9000)] })).status, 413);
+    const tiktokAnswers = {
+      platforms: ["tiktok"], frequency: "multi_daily", goal: "manage_clients", creation_style: "manage_clients",
+    };
+    profileSaveAvailable = false;
+    const unavailable = await complete(tiktokAnswers);
+    assert.equal(unavailable.status, 503);
+    assert.deepEqual(await unavailable.json(), {
+      error: "Onboarding is temporarily unavailable. Please try again in a moment.",
+    });
+    assert.equal((await (await onboarding.GET()).json()).onboarding_complete, false);
+    profileSaveAvailable = true;
+    assert.equal((await complete(tiktokAnswers)).status, 200);
+    const tiktokProfile = await (await onboarding.GET()).json();
+    assert.equal(tiktokProfile.onboarding_complete, true);
+    assert.deepEqual(tiktokProfile.onboarding_platforms, tiktokAnswers.platforms);
+    assert.equal(tiktokProfile.onboarding_frequency, tiktokAnswers.frequency);
+    assert.equal(tiktokProfile.onboarding_goal, tiktokAnswers.goal);
+    assert.equal(tiktokProfile.onboarding_creation_style, tiktokAnswers.creation_style);
     assert.equal((await complete({ platforms: ["facebook", "facebook", "testing", "unknown"],
       frequency: "daily", goal: "consistency", creation_style: "raw_content", id: "other", is_admin: true,
     })).status, 200);
