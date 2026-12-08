@@ -10,6 +10,7 @@ import { PLATFORMS } from "@/lib/platforms";
 import { PageGate, usePageScope } from "@/components/PageScope";
 import { YouTubeThumbnail } from "@/components/dashboard/YouTubeThumbnail";
 import { selectedThumbnail } from "@/lib/youtube/post-state";
+import { validateTikTokVideoSelection } from "@/lib/tiktok/media-validation";
 
 const imageTypes = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 const videoTypes = ["video/mp4", "video/webm", "video/quicktime"];
@@ -61,12 +62,14 @@ function Composer({ draftId }: { draftId: string | null }) {
   const [allowComment, setAllowComment] = useState(false);
   const [allowDuet, setAllowDuet] = useState(false);
   const [allowStitch, setAllowStitch] = useState(false);
+  const [commercialDisclosure, setCommercialDisclosure] = useState(false);
   const [brandContent, setBrandContent] = useState(false);
   const [brandOrganic, setBrandOrganic] = useState(false);
   const [isAigc, setIsAigc] = useState(false);
   const [musicConfirmed, setMusicConfirmed] = useState(false);
   const [tiktokConsent, setTikTokConsent] = useState(false);
   const [creatorInfo, setCreatorInfo] = useState<any>(null);
+  const [tiktokCapabilities, setTikTokCapabilities] = useState<any>(null);
   const [videoDuration, setVideoDuration] = useState<number | null>(null);
   const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null);
   const [scheduledDate, setScheduledDate] = useState("");
@@ -103,8 +106,9 @@ function Composer({ draftId }: { draftId: string | null }) {
         setUploadType(draft.yt_upload_type ?? "video");
         setTikTokMode(draft.publishing_mode ?? draft.tiktok_settings?.mode ?? "inbox");
         setTikTokPrivacy(draft.tiktok_settings?.privacyLevel ?? "");
+        setVideoDuration(draft.tiktok_settings?.videoDurationSec ?? null);
         setAllowComment(Boolean(draft.tiktok_settings?.allowComment)); setAllowDuet(Boolean(draft.tiktok_settings?.allowDuet)); setAllowStitch(Boolean(draft.tiktok_settings?.allowStitch));
-        setBrandContent(Boolean(draft.tiktok_settings?.brandContent)); setBrandOrganic(Boolean(draft.tiktok_settings?.brandOrganic)); setIsAigc(Boolean(draft.tiktok_settings?.isAigc)); setMusicConfirmed(Boolean(draft.tiktok_settings?.musicUsageConfirmed)); setTikTokConsent(false);
+        setCommercialDisclosure(Boolean(draft.tiktok_settings?.brandContent || draft.tiktok_settings?.brandOrganic)); setBrandContent(Boolean(draft.tiktok_settings?.brandContent)); setBrandOrganic(Boolean(draft.tiktok_settings?.brandOrganic)); setIsAigc(Boolean(draft.tiktok_settings?.isAigc)); setMusicConfirmed(Boolean(draft.tiktok_settings?.musicUsageConfirmed)); setTikTokConsent(false);
         setUploadedMediaUrl(draft.media_url);
         setThumbnailUrl(selectedThumbnail(draft.media_items) || null);
         setUploadedMediaItems(draft.media_items?.length ? draft.media_items.filter((item: any) => draft.platform !== "youtube" || item.type === "video") : draft.media_url
@@ -126,13 +130,16 @@ function Composer({ draftId }: { draftId: string | null }) {
 
   useEffect(() => {
     const destination = selectedDestinations.find((item) => item.platform === PLATFORMS.TIKTOK);
-    if (!destination || tiktokMode !== "direct") { setCreatorInfo(null); return; }
+    if (!destination) { setCreatorInfo(null); setTikTokCapabilities(null); return; }
+    const recordId = destination.recordId || accounts.find((account) => account.platform === PLATFORMS.TIKTOK && account.accountId === destination.accountId)?.recordId;
+    if (!recordId) return;
     const controller = new AbortController();
-    fetch(`/api/tiktok/creator-info?accountId=${encodeURIComponent(destination.recordId)}`, { signal: controller.signal, cache: "no-store" })
-      .then(async (response) => { const body = await response.json(); if (!response.ok) throw new Error(body.error || "Could not load TikTok creator settings."); setCreatorInfo(body.creator); })
+    setTikTokCapabilities(null);
+    fetch(`/api/tiktok/creator-info?accountId=${encodeURIComponent(recordId)}`, { signal: controller.signal, cache: "no-store" })
+      .then(async (response) => { const body = await response.json(); if (!response.ok) throw new Error(body.error || "Could not load TikTok creator settings."); setCreatorInfo(body.creator); setTikTokCapabilities(body.capabilities); })
       .catch((caught) => { if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "Could not load TikTok creator settings."); });
     return () => controller.abort();
-  }, [selectedDestinations, tiktokMode]);
+  }, [accounts, selectedDestinations]);
 
   useEffect(() => {
     if (!file || !file.type.startsWith("video/")) { setLocalPreviewUrl(null); return; }
@@ -165,12 +172,25 @@ function Composer({ draftId }: { draftId: string | null }) {
       setUploadedMediaItems([]);
       return;
     }
+    if (hasTikTok) {
+      const validationError = validateTikTokVideoSelection(selectedFiles[0], { sandbox: tiktokCapabilities?.sandbox !== false });
+      if (validationError) {
+        setError(validationError); setFile(null); setAdditionalFiles([]); setUploadedMediaUrl(null); setUploadedMediaItems([]); setLocalPreviewUrl(null); return;
+      }
+    }
     setError(null);
     setVideoDuration(null);
     if ((hasYouTube || hasTikTok) && selectedFiles[0]) {
       const objectUrl = URL.createObjectURL(selectedFiles[0]); const video = document.createElement("video"); video.preload = "metadata";
-      video.onloadedmetadata = () => { setVideoDuration(Number.isFinite(video.duration) ? video.duration : null); URL.revokeObjectURL(objectUrl); };
-      video.onerror = () => { URL.revokeObjectURL(objectUrl); setError("Could not read video metadata."); }; video.src = objectUrl;
+      video.onloadedmetadata = () => {
+        const duration = Number.isFinite(video.duration) ? video.duration : null;
+        if (!duration || duration <= 0) { URL.revokeObjectURL(objectUrl); setError("Could not verify the TikTok video duration."); setFile(null); setAdditionalFiles([]); setVideoDuration(null); return; }
+        const validationError = hasTikTok ? validateTikTokVideoSelection({ type: selectedFiles[0].type, size: selectedFiles[0].size, durationSec: duration }, { sandbox: tiktokCapabilities?.sandbox !== false, maxDurationSec: creatorInfo?.max_video_post_duration_sec }) : null;
+        URL.revokeObjectURL(objectUrl);
+        if (validationError) { setError(validationError); setFile(null); setAdditionalFiles([]); setVideoDuration(null); return; }
+        setVideoDuration(duration); setError(null);
+      };
+      video.onerror = () => { URL.revokeObjectURL(objectUrl); setFile(null); setAdditionalFiles([]); setVideoDuration(null); setError("Could not read video metadata. Choose a supported video file."); }; video.src = objectUrl;
     }
     setFile(selectedFiles[0]);
     setAdditionalFiles(selectedFiles.slice(1));
@@ -182,6 +202,13 @@ function Composer({ draftId }: { draftId: string | null }) {
   const uploadMedia = async () => {
     if (!file) {
       throw new Error("Please select a file to upload.");
+    }
+    if (hasTikTok) {
+      if (!videoDuration) throw new Error("Could not verify the TikTok video duration. Choose the video again.");
+      const validationError = validateTikTokVideoSelection({ type: file.type, size: file.size, durationSec: videoDuration }, {
+        sandbox: tiktokCapabilities?.sandbox !== false, maxDurationSec: tiktokMode === "direct" ? creatorInfo?.max_video_post_duration_sec : null,
+      });
+      if (validationError) throw new Error(validationError);
     }
 
     setUploading(true);
@@ -196,7 +223,7 @@ function Composer({ draftId }: { draftId: string | null }) {
     const uploaded: Array<{ url: string; type: "image" | "video" }> = [];
     for (let index = 0; index < filesToUpload.length; index += 1) {
       const selectedFile = filesToUpload[index];
-      const data = await prepareMediaUpload(selectedFile);
+      const data = await prepareMediaUpload(selectedFile, hasTikTok ? "tiktok-video" : undefined);
 
       await new Promise<void>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
@@ -283,7 +310,7 @@ function Composer({ draftId }: { draftId: string | null }) {
         ...(isTikTokDestination ? {
           tiktokSettings: {
             mode: tiktokMode, privacyLevel: tiktokPrivacy || null, allowComment, allowDuet, allowStitch,
-            brandContent, brandOrganic, isAigc, musicUsageConfirmed: musicConfirmed, consent: tiktokConsent,
+            commercialContent: commercialDisclosure, brandContent, brandOrganic, isAigc, musicUsageConfirmed: musicConfirmed, consent: tiktokConsent, videoDurationSec: videoDuration,
           },
         } : {}),
       }),
@@ -329,7 +356,7 @@ function Composer({ draftId }: { draftId: string | null }) {
             accountId: destination.accountId, caption, title, description, visibility, uploadType,
             media: destination.platform === PLATFORMS.INSTAGRAM ? media :
               destination.platform === PLATFORMS.YOUTUBE ? youtubeMedia(media) : media.slice(0, 1),
-            tiktokSettings: destination.platform === PLATFORMS.TIKTOK ? { mode: tiktokMode, privacyLevel: tiktokPrivacy || null, allowComment, allowDuet, allowStitch, brandContent, brandOrganic, isAigc, musicUsageConfirmed: musicConfirmed, consent: false } : null,
+            tiktokSettings: destination.platform === PLATFORMS.TIKTOK ? { mode: tiktokMode, privacyLevel: tiktokPrivacy || null, allowComment, allowDuet, allowStitch, commercialContent: commercialDisclosure, brandContent, brandOrganic, isAigc, musicUsageConfirmed: musicConfirmed, consent: false, videoDurationSec: videoDuration } : null,
           }),
         });
         const body = await response.json();
@@ -377,10 +404,15 @@ function Composer({ draftId }: { draftId: string | null }) {
 
     if (hasTikTok) {
       if (!file && !uploadedMediaUrl) { setError("TikTok requires a video."); return; }
+      if (!videoDuration) { setError("Could not verify the TikTok video duration. Wait for the preview or choose the video again."); return; }
+      const capability = tiktokCapabilities?.[tiktokMode];
+      if (!capability?.available) { setError(capability?.reason || "This TikTok delivery mode is unavailable. Reload creator settings."); return; }
+      if (uploadedMediaUrl && uploadedMediaItems[0]?.type !== "video") { setError("Replace this media with an MP4, MOV, or WebM video for TikTok."); return; }
       if (!tiktokConsent) { setError("Confirm that you want Postinet to send this video to TikTok."); return; }
       if (tiktokMode === "direct" && (!creatorInfo || !tiktokPrivacy)) { setError("Load the creator settings and explicitly choose TikTok privacy."); return; }
       if (tiktokMode === "direct" && videoDuration && creatorInfo?.max_video_post_duration_sec && videoDuration > creatorInfo.max_video_post_duration_sec) { setError(`This creator allows videos up to ${creatorInfo.max_video_post_duration_sec} seconds.`); return; }
       if (caption.length > 2200) { setError("TikTok captions can contain up to 2,200 characters."); return; }
+      if (commercialDisclosure && !brandContent && !brandOrganic) { setError("Choose whether the commercial content promotes your brand or a third party."); return; }
       if (tiktokMode === "direct" && brandContent && tiktokPrivacy === "SELF_ONLY") { setError("Branded content cannot use Only me privacy."); return; }
       if (tiktokMode === "direct" && !musicConfirmed) { setError("Accept TikTok's Music Usage Confirmation before Direct Post."); return; }
     }
@@ -452,6 +484,7 @@ function Composer({ draftId }: { draftId: string | null }) {
       setUploadedMediaUrl(null);
       setUploadedMediaItems([]);
       setUploadProgress(0);
+      setCommercialDisclosure(false); setBrandContent(false); setBrandOrganic(false); setIsAigc(false); setMusicConfirmed(false); setTikTokConsent(false); setVideoDuration(null);
     } catch (err: any) {
       setError(err.message || "Something went wrong.");
     } finally {
@@ -545,13 +578,18 @@ function Composer({ draftId }: { draftId: string | null }) {
             {hasTikTok && (
               <div className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-950/70 p-4">
                 <div><h3 className="font-semibold text-zinc-100">TikTok delivery</h3><p className="text-xs text-zinc-400">Direct Post publishes after processing. Send to TikTok delivers only the video; copy the caption and finish editing and publishing in TikTok.</p></div>
-                <div className="flex gap-2">{(["inbox", "direct"] as const).map((mode) => <button key={mode} type="button" onClick={() => { setTikTokMode(mode); setTikTokPrivacy(""); setTikTokConsent(false); }} className={`rounded-lg px-3 py-2 text-xs font-semibold ${tiktokMode === mode ? "bg-emerald-500 text-zinc-950" : "border border-zinc-700 text-zinc-300"}`}>{mode === "inbox" ? "Send to TikTok" : "Direct Post"}</button>)}</div>
+                <div className="flex gap-2">{(["inbox", "direct"] as const).map((mode) => { const capability = tiktokCapabilities?.[mode]; return <button key={mode} type="button" disabled={!capability?.available} title={capability?.reason || undefined} onClick={() => { setTikTokMode(mode); setTikTokPrivacy(""); setTikTokConsent(false); setError(null); }} className={`rounded-lg px-3 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${tiktokMode === mode ? "bg-emerald-500 text-zinc-950" : "border border-zinc-700 text-zinc-300"}`}>{mode === "inbox" ? "Send to TikTok" : "Direct Post"}</button>; })}</div>
+                {tiktokCapabilities?.[tiktokMode]?.reason && <p className="text-xs text-amber-300">{tiktokCapabilities[tiktokMode].reason}</p>}
                 {tiktokMode === "direct" && <>
                   {creatorInfo ? <div className="flex items-center gap-3 text-sm text-zinc-200">{creatorInfo.creator_avatar_url ? <img src={creatorInfo.creator_avatar_url} alt="" className="h-9 w-9 rounded-full" /> : null}<span>{creatorInfo.creator_nickname || creatorInfo.creator_username}<span className="block text-xs text-zinc-500">Maximum video duration: {creatorInfo.max_video_post_duration_sec}s</span></span></div> : <p className="text-xs text-zinc-500">Loading current creator eligibility…</p>}
                   <label className="block text-sm text-zinc-300">Privacy<select value={tiktokPrivacy} onChange={(event) => { setTikTokPrivacy(event.target.value); if (event.target.value === "SELF_ONLY") setBrandContent(false); }} className="mt-2 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2" required><option value="">Choose privacy…</option>{(creatorInfo?.privacy_level_options || []).map((option: string) => <option key={option} value={option}>{option.replaceAll("_", " ")}</option>)}</select></label>
                   <div className="grid gap-2 sm:grid-cols-3">{[["Comments", allowComment, setAllowComment, creatorInfo?.comment_disabled], ["Duet", allowDuet, setAllowDuet, creatorInfo?.duet_disabled], ["Stitch", allowStitch, setAllowStitch, creatorInfo?.stitch_disabled]].map(([label, checked, setter, disabled]) => <label key={String(label)} className="flex items-center gap-2 text-sm text-zinc-300"><input type="checkbox" checked={Boolean(checked)} disabled={Boolean(disabled)} onChange={(event) => (setter as React.Dispatch<React.SetStateAction<boolean>>)(event.target.checked)} />{label}</label>)}</div>
                 </>}
-                <div className="grid gap-2 text-sm text-zinc-300"><label><input type="checkbox" checked={brandContent} disabled={tiktokMode === "direct" && tiktokPrivacy === "SELF_ONLY"} onChange={(e) => setBrandContent(e.target.checked)} /> Paid partnership / branded content{tiktokMode === "direct" && tiktokPrivacy === "SELF_ONLY" ? " (unavailable with Only me)" : ""}</label>{brandContent && <p className="text-xs text-zinc-500">Your video will be labeled “Paid partnership”.</p>}<label><input type="checkbox" checked={brandOrganic} onChange={(e) => setBrandOrganic(e.target.checked)} /> Promotes my own business</label>{brandOrganic && !brandContent && <p className="text-xs text-zinc-500">Your video will be labeled “Promotional content”.</p>}<label><input type="checkbox" checked={isAigc} onChange={(e) => setIsAigc(e.target.checked)} /> AI-generated content</label>{tiktokMode === "direct" && <label><input type="checkbox" checked={musicConfirmed} onChange={(e) => setMusicConfirmed(e.target.checked)} /> By posting, I agree to TikTok&apos;s Music Usage Confirmation{brandContent ? " and Branded Content Policy" : ""}</label>}<label className="font-medium text-zinc-100"><input type="checkbox" checked={tiktokConsent} onChange={(e) => setTikTokConsent(e.target.checked)} /> I consent to send this video to the selected TikTok creator</label></div>
+                <div className="grid gap-2 text-sm text-zinc-300">
+                  <label><input type="checkbox" checked={commercialDisclosure} onChange={(e) => { setCommercialDisclosure(e.target.checked); if (!e.target.checked) { setBrandContent(false); setBrandOrganic(false); } }} /> Content disclosure: this video promotes a brand, product, service, or my business</label>
+                  {commercialDisclosure && <div className="ml-5 grid gap-2 border-l border-zinc-800 pl-3"><label><input type="checkbox" checked={brandOrganic} onChange={(e) => setBrandOrganic(e.target.checked)} /> Your brand / promotes my own business</label>{brandOrganic && !brandContent && <p className="text-xs text-zinc-500">Your video will be labeled “Promotional content”.</p>}<label><input type="checkbox" checked={brandContent} disabled={tiktokMode === "direct" && tiktokPrivacy === "SELF_ONLY"} onChange={(e) => setBrandContent(e.target.checked)} /> Branded content / paid partnership{tiktokMode === "direct" && tiktokPrivacy === "SELF_ONLY" ? " (unavailable with Only me)" : ""}</label>{brandContent && <p className="text-xs text-zinc-500">Your video will be labeled “Paid partnership”.</p>}</div>}
+                  <label><input type="checkbox" checked={isAigc} onChange={(e) => setIsAigc(e.target.checked)} /> AI-generated content</label>{tiktokMode === "direct" && <label><input type="checkbox" checked={musicConfirmed} onChange={(e) => setMusicConfirmed(e.target.checked)} /> By posting, I agree to TikTok&apos;s {brandContent ? "Branded Content Policy and " : ""}Music Usage Confirmation</label>}<label className="font-medium text-zinc-100"><input type="checkbox" checked={tiktokConsent} onChange={(e) => setTikTokConsent(e.target.checked)} /> I own this video or have permission to share it, and I consent to send it to the selected TikTok creator</label>
+                </div>
               </div>
             )}
 
@@ -571,12 +609,12 @@ function Composer({ draftId }: { draftId: string | null }) {
                   />
                   {(file || uploadedMediaUrl) && (
                     <div className="space-y-2">
-                      {(hasTikTok || hasYouTube) && (uploadedMediaUrl || localPreviewUrl) && <video controls preload="metadata" src={uploadedMediaUrl || localPreviewUrl || undefined} className="max-h-80 w-full rounded-lg bg-black object-contain" />}
+                      {(hasTikTok || hasYouTube) && (uploadedMediaUrl || localPreviewUrl) && (!hasTikTok || uploadedMediaItems[0]?.type !== "image") && <video controls preload="metadata" src={uploadedMediaUrl || localPreviewUrl || undefined} onLoadedMetadata={(event) => { const duration = event.currentTarget.duration; if (hasTikTok && Number.isFinite(duration) && duration > 0) setVideoDuration(duration); }} className="max-h-80 w-full rounded-lg bg-black object-contain" />}
                       <div className="flex items-center justify-between text-xs text-zinc-500">
                         <span>{Math.max(additionalFiles.length + 1, uploadedMediaItems.length) > 1
                           ? `${Math.max(additionalFiles.length + 1, uploadedMediaItems.length)} carousel items`
                           : file?.name || "Uploaded asset"}</span>
-                        {uploadedMediaUrl ? <span className="text-emerald-400">Ready</span> : null}
+                        {uploadedMediaUrl && (!hasTikTok || uploadedMediaItems[0]?.type === "video") ? <span className="text-emerald-400">Ready</span> : null}
                         <button type="button" disabled={uploading || submitting || savingDraft} onClick={() => {
                           setFile(null);
                           setAdditionalFiles([]);
@@ -585,6 +623,7 @@ function Composer({ draftId }: { draftId: string | null }) {
                           setUploadProgress(0);
                         }} className="hover:text-zinc-100">Remove media</button>
                       </div>
+                      {hasTikTok && uploadedMediaUrl && uploadedMediaItems[0]?.type !== "video" && <p className="text-sm text-rose-300">Replace this media with an MP4, MOV, or WebM video for TikTok.</p>}
                       {!uploadedMediaUrl && (
                         <button
                           type="button"

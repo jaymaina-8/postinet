@@ -1,8 +1,7 @@
 const MIN_CHUNK = 5 * 1024 * 1024;
 const MAX_CHUNK = 64 * 1024 * 1024;
 const MAX_FINAL_CHUNK = 128 * 1024 * 1024;
-const MAX_VIDEO_SIZE = 4 * 1024 * 1024 * 1024;
-const SANDBOX_MAX_VIDEO_SIZE = 20 * 1024 * 1024;
+import { TIKTOK_MAX_VIDEO_SIZE, TIKTOK_SANDBOX_MAX_VIDEO_SIZE, TIKTOK_VIDEO_TYPES } from "./media-validation.ts";
 
 export function assertTrustedTikTokMediaUrl(value: string, userId: string) {
   const url = new URL(value);
@@ -15,7 +14,7 @@ export function assertTrustedTikTokMediaUrl(value: string, userId: string) {
 }
 
 export function createTikTokChunkPlan(videoSize: number) {
-  if (!Number.isSafeInteger(videoSize) || videoSize <= 0 || videoSize > MAX_VIDEO_SIZE) throw new Error("TikTok video size is invalid or exceeds 4 GB.");
+  if (!Number.isSafeInteger(videoSize) || videoSize <= 0 || videoSize > TIKTOK_MAX_VIDEO_SIZE) throw new Error("TikTok video size is invalid or exceeds 4 GB.");
   if (videoSize < MIN_CHUNK) return { videoSize, chunkSize: videoSize, totalChunkCount: 1 };
   const totalChunkCount = Math.max(1, Math.ceil(videoSize / MAX_CHUNK));
   const chunkSize = Math.floor(videoSize / totalChunkCount);
@@ -29,9 +28,9 @@ export async function inspectTrustedTikTokVideo(value: string, userId: string) {
   const response = await fetch(url, { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error("Could not inspect the selected video.");
   const type = (response.headers.get("content-type") || "").split(";")[0].toLowerCase();
-  if (!new Set(["video/mp4", "video/quicktime", "video/webm"]).has(type)) throw new Error("TikTok requires an MP4, MOV, or WebM video.");
+  if (!new Set<string>(TIKTOK_VIDEO_TYPES).has(type)) throw new Error("TikTok requires an MP4, MOV, or WebM video.");
   const size = Number(response.headers.get("content-length"));
-  if (process.env.TIKTOK_SANDBOX !== "false" && size > SANDBOX_MAX_VIDEO_SIZE) {
+  if (process.env.TIKTOK_SANDBOX !== "false" && size > TIKTOK_SANDBOX_MAX_VIDEO_SIZE) {
     throw new Error("TikTok Sandbox videos must be 20 MiB or smaller.");
   }
   return { url, type, ...createTikTokChunkPlan(size) };

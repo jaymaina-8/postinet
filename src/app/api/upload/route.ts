@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { maxThumbnailSize, validateThumbnail } from "@/lib/youtube/upload";
 import { boundedBody, limitApi } from "@/lib/api-limits";
+import { validateTikTokVideoSelection } from "@/lib/tiktok/media-validation";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -33,11 +34,13 @@ export async function POST(req: NextRequest) {
     let size: number;
     let file: File | undefined;
     let thumbnail = false;
+    let purpose: string | undefined;
 
     if (direct) {
       const metadata = await body.json().catch(() => null);
       type = metadata?.type;
       size = metadata?.size;
+      purpose = metadata?.purpose;
     } else {
       const form = await body.formData().catch(() => null);
       const value = form?.get("file");
@@ -50,6 +53,10 @@ export async function POST(req: NextRequest) {
     const extension = typeof type === "string" && Object.hasOwn(extensions, type) ? extensions[type] : null;
     if (!extension) return reply("Unsupported image or video format.", 415);
     if (!Number.isSafeInteger(size) || size < 1) return reply("Choose a non-empty file.", 400);
+    if (direct && purpose === "tiktok-video") {
+      const validationError = validateTikTokVideoSelection({ type, size }, { sandbox: process.env.TIKTOK_SANDBOX !== "false" });
+      if (validationError) return reply(validationError, 400);
+    }
     if (size > (direct ? mediaLimit : thumbnail ? maxThumbnailSize : fallbackLimit)) return reply("The file exceeds the upload limit.", 413);
 
     const path = `${user.id}/${crypto.randomUUID()}.${extension}`;

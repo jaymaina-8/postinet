@@ -12,7 +12,7 @@ import { formatError } from '@/lib/utils';
 import { PageGate, usePageScope } from '@/components/PageScope';
 import { PostPreview, YouTubePostActions } from "@/components/dashboard/PostMedia";
 import { PublicationRecovery } from "@/components/dashboard/PublicationRecovery";
-import { publicationProgress, RecoveryPost } from "@/lib/publication-status";
+import { publicationProgress, RecoveryPost, tikTokPublicationLabel } from "@/lib/publication-status";
 import { PLATFORMS } from '@/lib/platforms';
 
 interface Post extends RecoveryPost {
@@ -198,7 +198,8 @@ function HistoryPageContent() {
     publishing: 'Publishing…',
     uploading: 'Uploading…',
   };
-  function getStatusBadge(status: string, providerStatus?: string | null) {
+  function getStatusBadge(post: Post) {
+    const { status, provider_status: providerStatus } = post;
     const styles: Record<string, string> = {
       draft: 'bg-zinc-500/20 text-zinc-300 border border-zinc-500/30',
       scheduled: 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30',
@@ -208,7 +209,9 @@ function HistoryPageContent() {
       publishing: 'bg-blue-500/20 text-blue-300 border border-blue-500/30',
       uploading: 'bg-blue-500/20 text-blue-300 border border-blue-500/30',
     };
-    const label = publicationProgress(status, providerStatus) ?? statusLabels[status] ?? status;
+    const label = post.platform === PLATFORMS.TIKTOK
+      ? tikTokPublicationLabel(status, providerStatus, post.publishing_mode)
+      : publicationProgress(status, providerStatus) ?? statusLabels[status] ?? status;
     return (
       <span className={`px-2 py-1 rounded text-xs font-medium ${styles[status] || styles.draft}`}>
         {label}
@@ -288,7 +291,7 @@ function HistoryPageContent() {
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
                       {getPlatformBadge(post.platform)}
-                      {getStatusBadge(post.status, post.provider_status)}
+                      {getStatusBadge(post)}
                       <span className="text-xs text-zinc-500">Created: {formatDate(post.created_at)}</span>
                       {post.scheduled_at && (
                         <span className="text-xs text-zinc-500">Scheduled: {formatDate(post.scheduled_at)}</span>
@@ -317,8 +320,10 @@ function HistoryPageContent() {
                       account.platform === "youtube" && account.accountId === post.platform_account_id)?.name} />
                     {post.platform === PLATFORMS.TIKTOK && <div className="flex flex-wrap items-center gap-3 text-xs">
                       <span className="text-zinc-400">{post.publishing_mode === "inbox" ? "Send to TikTok" : "Direct Post"}{post.provider_status ? ` · ${post.provider_status.replaceAll("_", " ")}` : ""}</span>
+                      {post.status === "published" && post.provider_receipt?.tiktok?.privacy_level === "SELF_ONLY" && <span className="text-amber-300">Private publication · Only you can view it on TikTok</span>}
+                      {post.publishing_mode === "inbox" && (post.provider_status === "awaiting_creator_action" || post.provider_receipt?.tiktok?.status === "SEND_TO_USER_INBOX") && <span className="text-amber-300">Delivered to TikTok inbox; not yet published</span>}
                       {post.content && <button type="button" className="text-emerald-300 hover:underline" onClick={() => navigator.clipboard.writeText(post.content || "")}>Copy caption</button>}
-                      {post.provider_receipt?.tiktok?.provider_url && <a className="text-emerald-300 hover:underline" href={post.provider_receipt.tiktok.provider_url} target="_blank" rel="noreferrer">View published video</a>}
+                      {post.provider_receipt?.tiktok?.provider_url && (post.publishing_mode !== "inbox" || post.provider_receipt?.tiktok?.status === "PUBLISH_COMPLETE") && <a className="text-emerald-300 hover:underline" href={post.provider_receipt.tiktok.provider_url} target="_blank" rel="noreferrer">{post.provider_receipt?.tiktok?.privacy_level === "SELF_ONLY" ? "Open private TikTok video" : "View published video"}</a>}
                     </div>}
                     <PublicationRecovery post={post} refresh={fetchPosts} />
                     {(post.status === "failed" || post.provider_status === "outcome_unknown") && (
