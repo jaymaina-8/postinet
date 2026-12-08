@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/supabaseAdmin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getTikTokConfig } from "@/lib/tiktok/config";
-import { exchangeTikTokCode, getTikTokUser } from "@/lib/tiktok/client";
+import { exchangeTikTokCode, getTikTokUser, logTikTokError } from "@/lib/tiktok/client";
 import { TIKTOK_OAUTH_COOKIE, tikTokOAuthCookieOptions, validateTikTokOAuthState } from "@/lib/tiktok/oauth-state";
 import { upsertProviderCredential } from "@/lib/provider-credentials";
 import { validateProviderRedirectUri } from "@/lib/oauth/flow";
@@ -33,5 +33,5 @@ export async function GET(request: NextRequest) {
     // Stored in platform_account_credentials through the server-only helper.
     await upsertProviderCredential({ userId: user.id, platform: "tiktok", accountKind: "platform_account", accountRecordId: account.id, accessToken: tokens.access_token, refreshToken: tokens.refresh_token, tokenType: tokens.token_type || "Bearer", scopes, expiresAt });
     return redirect(request, "tiktok", "connected");
-  } catch { console.error("TikTok OAuth callback failed"); return redirect(request, "tiktok_error", "TikTok connection failed. Confirm configuration and the approved database migration."); }
+  } catch (error) { logTikTokError(error, "oauth_callback"); return redirect(request, "tiktok_error", "TikTok connection failed. Reconnect and confirm the app configuration."); }
 }

@@ -2,7 +2,7 @@
 
 ## Status and safety boundary
 
-The local implementation supports TikTok Login Kit, multiple creators, Direct Post, Send to TikTok, scheduled delivery, and status reconciliation. It does not establish TikTok production approval. `TIKTOK_DIRECT_POST_ENABLED` and `TIKTOK_UPLOAD_ENABLED` fail closed and remain `false`. The global `PUBLISHING_ENABLED` guard also applies. No migration, upload, deployment, scheduler change, app-review submission, or audit submission has been performed.
+The local implementation supports TikTok Login Kit, multiple creators, Direct Post, Send to TikTok, scheduled delivery, and status reconciliation. It does not establish TikTok production approval. Delivery flags fail closed and the global `PUBLISHING_ENABLED` guard also applies. The controlled Sandbox configuration is `PUBLISHING_ENABLED=true`, `TIKTOK_SANDBOX=true`, `TIKTOK_UPLOAD_ENABLED=true`, `TIKTOK_DIRECT_POST_ENABLED=true`, and `TIKTOK_DIRECT_POST_AUDITED=false`; this correction pass did not read or modify environment values. No migration, live upload, database-record change, deployment, scheduler change, app-review submission, or audit submission has been performed.
 
 ## Official endpoints
 
@@ -23,21 +23,37 @@ The reviewed catalog export for Supabase project `ewzslshgbjhecfruvsna` confirme
 
 Postinet uses `FILE_UPLOAD`. The server accepts only the current user's exact Supabase `content` path, inspects it with `HEAD`, reads it with bounded range requests, and streams sequential chunks to TikTok. This prevents arbitrary URL fetching and avoids loading the entire video into memory. `PULL_FROM_URL` is intentionally unavailable because verification of `postinet.pro` does not verify the Supabase storage hostname.
 
-Sandbox uploads are capped at 20 MiB. The TikTok upload route declares a 300-second Vercel maximum, and transfer has a shared 120-second deadline. The scheduler has its own existing invocation budget. An interrupted transfer is reconciled by publish ID when available. The app does not resume chunks or reinitialize the same post automatically.
+Sandbox uploads are capped at 20 MiB. The composer rejects non-video files, unsupported containers, excessive size, unreadable metadata, and creator-specific excessive duration before requesting a Storage upload. The upload-preparation endpoint independently enforces TikTok type and size, and delivery preparation inspects the stored object before a publication row is created. Direct Post rechecks creator duration from the duration saved with the draft. TikTok still performs authoritative codec, frame-rate, dimension, and duration checks.
+
+The TikTok upload route declares a 300-second Vercel maximum, and transfer has a shared 120-second deadline. The scheduler has its own existing invocation budget. An interrupted transfer is reconciled by publish ID when available. The app does not resume chunks or reinitialize the same post automatically.
 
 ## Compliance controls
 
 - Creator identity, current privacy choices, interaction availability, eligibility, and duration limit are queried immediately before Direct Post.
 - Privacy has no default. Unaudited clients are restricted to `SELF_ONLY`.
 - Comments, Duet, and Stitch are disabled when unavailable.
-- Paid partnership, own-business promotion, AI-generated labeling, commercial-music confirmation, and explicit delivery consent are captured.
+- A top-level content-disclosure control reveals own-business and paid-partnership choices. AI-generated labeling, the applicable music/branded-content confirmation, media ownership, and explicit delivery consent are captured.
 - Assisted delivery is labeled as awaiting creator action and never represented as public publication.
 - No watermark or Postinet branding is added.
 - Provider acceptance ID is persisted before media transfer; delayed status never causes re-initialization.
+- Server-provided feature flags and granted scopes disable unavailable delivery modes while draft saving stays available.
+- Confirmed provider error codes are mapped to actionable messages. Provider code, HTTP status, operation, and TikTok correlation ID are retained only in sanitized server logs.
+
+## Application review findings
+
+Implemented review controls: live creator-info retrieval; explicit destination identity; no default privacy; creator-supplied privacy options only; comment, Duet, and Stitch availability; editable caption; video preview; commercial and AI disclosures; music/branded-content confirmation; media ownership and explicit consent; private-only unaudited messaging; inbox-versus-publication status; provider receipt preservation; and publish-status polling.
+
+Remaining manual or TikTok-controlled requirements:
+
+- TikTok must approve the Content Posting API product and requested `video.upload` / `video.publish` scopes, then audit Direct Post before `TIKTOK_DIRECT_POST_AUDITED` can become true.
+- During unaudited testing, authorized creator accounts must remain private and Direct Post must use `SELF_ONLY`. TikTok's unaudited user, active-creator, posting, and pending-share caps still apply.
+- App details, privacy policy, terms, reviewer instructions, demonstration recording, and dedicated reviewer credentials must be completed in the TikTok developer portal. Credentials belong only in the portal's secure reviewer field.
+- `FILE_UPLOAD` remains intentional because the current Supabase Storage hostname is not a verified TikTok URL property. Before review, either document this device-upload staging flow clearly or verify an owned media URL prefix and separately assess `PULL_FROM_URL`; do not switch transfer methods without another delivery regression pass.
+- Optional status webhooks require manual TikTok configuration. Polling remains the implemented source of truth, so webhooks are not required for correctness.
 
 ## Sandbox manual test
 
-1. Use the deployed Postinet origin registered as the Sandbox callback. Confirm both TikTok delivery flags are `false`.
+1. Use the deployed Postinet origin registered as the Sandbox callback. Confirm the controlled Sandbox flags listed above, especially `TIKTOK_DIRECT_POST_AUDITED=false`.
 2. In Accounts, select Connect TikTok. Approve the Sandbox authorization for `19xfootball` and verify the returned creator identity and capability badges.
 3. Sign in to Postinet, connect `19xfootball`, deny one optional publishing permission, and confirm the dashboard reflects only granted capabilities.
 4. Reconnect and grant the test scope. Confirm a second connected creator does not replace the first.
@@ -67,9 +83,9 @@ Reviewer access should use a dedicated, least-privilege Postinet reviewer accoun
 ## Deployment sequence after approvals
 
 1. Use the verified schema in project `ewzslshgbjhecfruvsna`.
-2. Set server-only TikTok credentials and disabled delivery flags in the correct Vercel environment. Keep Sandbox enabled and the audit flag false.
+2. Confirm the server-only TikTok credentials and controlled Sandbox flags in the correct Vercel environment. Keep Sandbox enabled and the audit flag false.
 3. Use Preview for build and UI checks and OAuth only with a matching registered callback. Use Vercel Production with the existing publishing guard for separately approved private Sandbox delivery.
 4. Deploy the reviewed commit. Do not alter cron-job.org; the existing endpoint reconciles TikTok receipts even when no posts are due.
-5. After separate delivery approval, use a short H.264 MP4 under 20 MiB and enable one mode per deployment:
-   - Assisted publishing: set `TIKTOK_UPLOAD_ENABLED=true` and keep Direct Post disabled. Send to TikTok, confirm the inbox notification and the awaiting-creator-action status in Postinet, then restore the flag to `false`.
-   - Private Direct Post: set `TIKTOK_DIRECT_POST_ENABLED=true` and keep assisted publishing disabled. Retain Sandbox mode and the unaudited setting. Select `SELF_ONLY` explicitly, complete the applicable disclosures and consent, and check that provider confirmation and TikTok visibility both show the private result. Restore the flag to `false`.
+5. For an approved smoke test, use a short H.264 MP4 under 20 MiB with the existing controlled Sandbox configuration:
+   - Assisted publishing: Send to TikTok, confirm the inbox notification and the awaiting-creator-action status in Postinet, then finish the post in TikTok and confirm the later `PUBLISH_COMPLETE` transition.
+   - Private Direct Post: retain Sandbox mode and the unaudited setting. Select `SELF_ONLY` explicitly, complete the applicable disclosures and consent, and check that provider confirmation and TikTok visibility both show the private result.

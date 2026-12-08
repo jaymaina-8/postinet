@@ -4,6 +4,12 @@ import { isValidPlatform } from "@/lib/platforms";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import supabaseAdmin from "@/lib/supabaseAdmin";
 import { ownedMediaUrl } from "@/lib/owned-media";
+import { getTikTokCredential } from "@/lib/tiktok/account";
+import { getTikTokModeCapabilities, tikTokPublicPostingAllowed } from "@/lib/tiktok/config";
+import { inspectTrustedTikTokVideo } from "@/lib/tiktok/media";
+import { logTikTokError, queryTikTokCreatorInfo } from "@/lib/tiktok/client";
+import { validateTikTokVideoSelection } from "@/lib/tiktok/media-validation";
+import { type TikTokSettings, validateTikTokDirectSettings } from "@/lib/tiktok/validation";
 
 const fields = "id,platform,platform_account_id,content,title,description,visibility,yt_upload_type,media_url,media_type,media_items";
 const tiktokFields = `${fields},publishing_mode,tiktok_settings` as const;
@@ -78,14 +84,37 @@ export async function PUT(request: NextRequest) {
   const deliveryConsent = tiktok && body.prepareDelivery === true && body.tiktokSettings?.consent === true;
   if (youtube && new Set(media.map((item) => item.type)).size !== media.length) return reply("Choose one video and one thumbnail.", 400);
   if (tiktok && (media.length > 1 || media.some((item) => item.type !== "video"))) return reply("TikTok drafts support one video.", 400);
-  const tiktokSettings = tiktok && body.tiktokSettings && typeof body.tiktokSettings === "object" ? {
+  const tiktokSettings: TikTokSettings | null = tiktok && body.tiktokSettings && typeof body.tiktokSettings === "object" ? {
     mode: body.tiktokSettings.mode === "direct" ? "direct" : "inbox",
     privacyLevel: typeof body.tiktokSettings.privacyLevel === "string" ? body.tiktokSettings.privacyLevel : null,
     allowComment: Boolean(body.tiktokSettings.allowComment), allowDuet: Boolean(body.tiktokSettings.allowDuet), allowStitch: Boolean(body.tiktokSettings.allowStitch),
-    brandContent: Boolean(body.tiktokSettings.brandContent), brandOrganic: Boolean(body.tiktokSettings.brandOrganic), isAigc: Boolean(body.tiktokSettings.isAigc),
+    commercialContent: Boolean(body.tiktokSettings.commercialContent), brandContent: Boolean(body.tiktokSettings.brandContent), brandOrganic: Boolean(body.tiktokSettings.brandOrganic), isAigc: Boolean(body.tiktokSettings.isAigc),
     musicUsageConfirmed: Boolean(body.tiktokSettings.musicUsageConfirmed), consent: deliveryConsent,
+    videoDurationSec: Number.isFinite(body.tiktokSettings.videoDurationSec) && body.tiktokSettings.videoDurationSec > 0
+      ? Math.round(body.tiktokSettings.videoDurationSec * 1000) / 1000 : null,
   } : null;
   const primary = youtube ? media.find((item) => item.type === "video") : media[0];
+  if (tiktok && body.prepareDelivery === true) {
+    const mode = tiktokSettings?.mode ?? "inbox";
+    let credential;
+    try { credential = await getTikTokCredential(user.id, account.id); }
+    catch { return reply("Reconnect TikTok before publishing or scheduling.", 409); }
+    const capability = getTikTokModeCapabilities(credential.scopes)[mode];
+    if (!capability.available) return reply(capability.reason || "This TikTok delivery mode is unavailable.", 503);
+    if (!primary?.url) return reply("TikTok requires one video.", 400);
+    try {
+      const inspected = await inspectTrustedTikTokVideo(primary.url, user.id);
+      if (mode === "direct" && tiktokSettings) {
+        const creator = (await queryTikTokCreatorInfo(credential.accessToken)).data;
+        validateTikTokDirectSettings(tiktokSettings, creator, tikTokPublicPostingAllowed());
+        const durationError = validateTikTokVideoSelection({ type: inspected.type, size: inspected.videoSize, durationSec: tiktokSettings.videoDurationSec }, {
+          sandbox: process.env.TIKTOK_SANDBOX !== "false", maxDurationSec: creator.max_video_post_duration_sec,
+        });
+        if (durationError) throw new Error(durationError);
+      }
+    }
+    catch (error) { return reply(logTikTokError(error, "delivery_preflight", { mode }).message, 400); }
+  }
   const content = {
     content: youtube ? null : body.caption,
     title: youtube ? body.title : null,
