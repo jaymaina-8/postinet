@@ -26,10 +26,12 @@ test("post-login paths and provider callbacks remain on the expected origin", ()
   for (const unsafe of ["/a/..//example.com", "/%2fexample.com", "/%5cexample.com"]) {
     assert.equal(getSafeNext(unsafe), "/dashboard");
   }
-  const base = "https://postinet.pro";
+  const base = "https://postinet.com";
   const path = "/api/tiktok/callback";
   assert.equal(validateProviderRedirectUri(base + path, base, path, true), base + path);
-  for (const invalid of [base + path + "?state=x", base + path + "#", base + "/other", "https://elsewhere.test" + path, "http://postinet.pro" + path]) {
+  // The expired production domain must be rejected for requests on the new origin.
+  assert.throws(() => validateProviderRedirectUri("https://postinet.pro" + path, base, path, true));
+  for (const invalid of [base + path + "?state=x", base + path + "#", base + "/other", "https://elsewhere.test" + path, "http://postinet.com" + path]) {
     assert.throws(() => validateProviderRedirectUri(invalid, base, path, true));
   }
 });
@@ -59,7 +61,7 @@ test("protected routes reject missing and invalid sessions while preserving refr
     const { NextRequest } = await import("next/server");
     for (const outcome of ["missing", "invalid", "valid"] as const) {
       mocked.phase6bSession = outcome;
-      const response = await proxy(new NextRequest("https://postinet.pro/dashboard/accounts"));
+      const response = await proxy(new NextRequest("https://postinet.com/dashboard/accounts"));
       assert.equal(response.headers.get("cache-control"), "private, no-store");
       if (outcome === "valid") {
         assert.equal(response.status, 200);

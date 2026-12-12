@@ -112,7 +112,7 @@ test("TikTok token rotation, Direct Post, and status use the documented endpoint
     return new Response(JSON.stringify({ data: { status: 'PUBLISH_COMPLETE', publicaly_available_post_id: ['123'] }, error: { code: 'ok', message: '' } }), { status: 200, headers: { 'content-type': 'application/json' } });
   }) as typeof fetch;
   try {
-    await exchangeTikTokCode('code', { clientKey: 'key', clientSecret: 'secret', redirectUri: 'https://postinet.pro/api/tiktok/callback' });
+    await exchangeTikTokCode('code', { clientKey: 'key', clientSecret: 'secret', redirectUri: 'https://postinet.com/api/tiktok/callback' });
     await refreshTikTokToken('refresh', { clientKey: 'key', clientSecret: 'secret' });
     await initializeTikTokDirectPost('access', { post_info: { privacy_level: 'SELF_ONLY' }, source_info: { source: 'FILE_UPLOAD' } });
     await initializeTikTokInboxUpload('access', { source_info: { source: 'FILE_UPLOAD' } });

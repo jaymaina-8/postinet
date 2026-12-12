@@ -1,13 +1,13 @@
 /**
  * APP_URL: Used for OAuth redirects. Must be set in production.
- * - In prod: should be https://postinet.pro (warn if not)
+ * - In prod: should be https://postinet.com (warn if not)
  * - Dev: defaults to http://localhost:3000
  */
+const isProd = typeof process !== "undefined" && process.env?.NODE_ENV === "production";
+
 export const APP_URL =
   (typeof process !== "undefined" && process.env?.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "")) ??
-  "http://localhost:3000";
-
-const isProd = typeof process !== "undefined" && process.env?.NODE_ENV === "production";
+  (isProd ? "https://postinet.com" : "http://localhost:3000");
 
 /**
  * Returns the redirect URL for OAuth callbacks.

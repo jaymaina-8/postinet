@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { ReactNode } from "react";
 import "./globals.css";
 
-const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://postinet.pro";
+const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://postinet.com";
 
 export const viewport: Viewport = {
   width: "device-width",

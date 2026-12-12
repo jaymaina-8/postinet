@@ -11,8 +11,8 @@ test("Instagram OAuth callback expires the original cookie on every outcome", as
     INSTAGRAM_APP_ID: "123",
     INSTAGRAM_APP_SECRET: "mock-secret",
     INSTAGRAM_CONFIG_ID: "456",
-    INSTAGRAM_REDIRECT_URI: "https://postinet.pro/api/instagram/callback",
-    NEXT_PUBLIC_APP_URL: "https://postinet.pro",
+    INSTAGRAM_REDIRECT_URI: "https://postinet.com/api/instagram/callback",
+    NEXT_PUBLIC_APP_URL: "https://postinet.com",
   };
   const saved = Object.entries(env).map(([key]) => [key, process.env[key]] as const);
   Object.assign(process.env, env);
@@ -54,7 +54,7 @@ test("Instagram OAuth callback expires the original cookie on every outcome", as
     const auth = await import("../src/app/api/instagram/auth-url/route.ts");
     const callback = await import("../src/app/api/instagram/callback/route.ts");
     const { NextRequest: Request } = await import("next/server");
-    const original = await auth.GET(new Request("https://postinet.pro/api/instagram/auth-url"));
+    const original = await auth.GET(new Request("https://postinet.com/api/instagram/auth-url"));
     const initialCookie = original.headers.get("set-cookie");
     assert.ok(initialCookie);
     assert.match(initialCookie, /Max-Age=600/i);

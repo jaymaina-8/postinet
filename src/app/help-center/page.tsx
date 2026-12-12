@@ -40,7 +40,7 @@ const SECTIONS = [
     title: "Support",
     desc: "Talk to a human or request features.",
     items: [
-      { label: "Contact support", href: "mailto:support@postinet.pro" },
+      { label: "Contact support", href: "mailto:support@postinet.com" },
       { label: "Request a feature", href: "/feature-request" },
       { label: "Contact us", href: "/contact" },
     ],
@@ -158,8 +158,8 @@ export default function HelpCenterPage() {
               </ul>
               <p className="mt-3 text-sm text-zinc-400">
                 If you’re stuck, email{" "}
-                <a href="mailto:support@postinet.pro" className="text-emerald-400 hover:text-emerald-300 underline">
-                  support@postinet.pro
+                <a href="mailto:support@postinet.com" className="text-emerald-400 hover:text-emerald-300 underline">
+                  support@postinet.com
                 </a>{" "}
                 and tell us which platform is failing.
               </p>

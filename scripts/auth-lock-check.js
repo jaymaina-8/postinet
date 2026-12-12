@@ -72,12 +72,12 @@ function ensureFacebookOAuthIsClientOnly() {
     }
 
     // Facebook-specific rule: must redirect to /api/facebook/exchange
-    // Allow either NEXT_PUBLIC_APP_URL or hardcoded production URL (postinet.pro)
+    // Allow either NEXT_PUBLIC_APP_URL or hardcoded production URL (postinet.com)
     if (text.includes('provider: "facebook"') || text.includes("provider: 'facebook'")) {
       const hasEnvUrl = text.includes("process.env.NEXT_PUBLIC_APP_URL");
-      const hasHardcodedUrl = text.includes("postinet.pro/api/facebook/exchange") || text.includes("'https://postinet.pro/api/facebook/exchange'") || text.includes('"https://postinet.pro/api/facebook/exchange"');
+      const hasHardcodedUrl = text.includes("postinet.com/api/facebook/exchange") || text.includes("'https://postinet.com/api/facebook/exchange'") || text.includes('"https://postinet.com/api/facebook/exchange"');
       if (!hasEnvUrl && !hasHardcodedUrl) {
-        fail(`${rel} Facebook OAuth must use process.env.NEXT_PUBLIC_APP_URL or hardcoded https://postinet.pro/api/facebook/exchange for redirectTo`);
+        fail(`${rel} Facebook OAuth must use process.env.NEXT_PUBLIC_APP_URL or hardcoded https://postinet.com/api/facebook/exchange for redirectTo`);
       }
       if (!text.includes("/api/facebook/exchange")) {
         fail(`${rel} Facebook OAuth redirectTo must target /api/facebook/exchange`);

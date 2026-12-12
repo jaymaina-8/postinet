@@ -99,7 +99,7 @@ export default function HelpPage() {
         <p className="text-sm text-zinc-400 mt-2">
           Need more help?{" "}
           <a
-            href="mailto:support@postinet.pro"
+            href="mailto:support@postinet.com"
             className="text-emerald-400 hover:text-emerald-300 underline"
           >
             Contact support

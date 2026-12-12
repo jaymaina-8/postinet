@@ -21,7 +21,7 @@ The reviewed catalog export for Supabase project `ewzslshgbjhecfruvsna` confirme
 
 ## Media choice and limitation
 
-Postinet uses `FILE_UPLOAD`. The server accepts only the current user's exact Supabase `content` path, inspects it with `HEAD`, reads it with bounded range requests, and streams sequential chunks to TikTok. This prevents arbitrary URL fetching and avoids loading the entire video into memory. `PULL_FROM_URL` is intentionally unavailable because verification of `postinet.pro` does not verify the Supabase storage hostname.
+Postinet uses `FILE_UPLOAD`. The server accepts only the current user's exact Supabase `content` path, inspects it with `HEAD`, reads it with bounded range requests, and streams sequential chunks to TikTok. This prevents arbitrary URL fetching and avoids loading the entire video into memory. `PULL_FROM_URL` is intentionally unavailable because verification of `postinet.com` does not verify the Supabase storage hostname.
 
 Sandbox uploads are capped at 20 MiB. The composer rejects non-video files, unsupported containers, excessive size, unreadable metadata, and creator-specific excessive duration before requesting a Storage upload. The upload-preparation endpoint independently enforces TikTok type and size, and delivery preparation inspects the stored object before a publication row is created. Direct Post rechecks creator duration from the duration saved with the draft. TikTok still performs authoritative codec, frame-rate, dimension, and duration checks.
 
