@@ -36,6 +36,7 @@ interface Post extends RecoveryPost {
   error_message?: string | null;
   provider_status?: string | null;
   publishing_mode?: string | null;
+  tiktok_settings?: { mode?: string; privacyLevel?: string } | null;
   provider_receipt?: any;
   metrics: any;
   created_at: string;
@@ -43,7 +44,7 @@ interface Post extends RecoveryPost {
 }
 
 type FilterValue = 'all' | 'draft' | 'scheduled' | 'published' | 'failed';
-const historyFields = "id,content,title,media_url,media_type,media_items,platform,platform_account_id,published_once,ai_caption,ai_hashtags,scheduled_at,posted_at,platform_post_id,provider_post_id,youtube_video_id,yt_upload_type,yt_processing_status,yt_upload_status,yt_failure_reason,error_message,provider_status,provider_container_id,publishing_mode,provider_receipt,metrics,created_at,status";
+const historyFields = "id,content,title,media_url,media_type,media_items,platform,platform_account_id,published_once,ai_caption,ai_hashtags,scheduled_at,posted_at,platform_post_id,provider_post_id,youtube_video_id,yt_upload_type,yt_processing_status,yt_upload_status,yt_failure_reason,error_message,provider_status,provider_container_id,publishing_mode,provider_receipt,tiktok_settings,metrics,created_at,status";
 
 function HistoryPageContent() {
   const searchParams = useSearchParams();
@@ -210,7 +211,10 @@ function HistoryPageContent() {
       uploading: 'bg-blue-500/20 text-blue-300 border border-blue-500/30',
     };
     const label = post.platform === PLATFORMS.TIKTOK
-      ? tikTokPublicationLabel(status, providerStatus, post.publishing_mode)
+      ? tikTokPublicationLabel(
+        status, providerStatus, post.publishing_mode ?? post.tiktok_settings?.mode,
+        post.provider_receipt?.tiktok?.privacy_level ?? post.tiktok_settings?.privacyLevel,
+      )
       : publicationProgress(status, providerStatus) ?? statusLabels[status] ?? status;
     return (
       <span className={`px-2 py-1 rounded text-xs font-medium ${styles[status] || styles.draft}`}>
@@ -320,7 +324,6 @@ function HistoryPageContent() {
                       account.platform === "youtube" && account.accountId === post.platform_account_id)?.name} />
                     {post.platform === PLATFORMS.TIKTOK && <div className="flex flex-wrap items-center gap-3 text-xs">
                       <span className="text-zinc-400">{post.publishing_mode === "inbox" ? "Send to TikTok" : "Direct Post"}{post.provider_status ? ` · ${post.provider_status.replaceAll("_", " ")}` : ""}</span>
-                      {post.status === "published" && post.provider_receipt?.tiktok?.privacy_level === "SELF_ONLY" && <span className="text-amber-300">Private publication · Only you can view it on TikTok</span>}
                       {post.publishing_mode === "inbox" && (post.provider_status === "awaiting_creator_action" || post.provider_receipt?.tiktok?.status === "SEND_TO_USER_INBOX") && <span className="text-amber-300">Delivered to TikTok inbox; not yet published</span>}
                       {post.content && <button type="button" className="text-emerald-300 hover:underline" onClick={() => navigator.clipboard.writeText(post.content || "")}>Copy caption</button>}
                       {post.provider_receipt?.tiktok?.provider_url && (post.publishing_mode !== "inbox" || post.provider_receipt?.tiktok?.status === "PUBLISH_COMPLETE") && <a className="text-emerald-300 hover:underline" href={post.provider_receipt.tiktok.provider_url} target="_blank" rel="noreferrer">{post.provider_receipt?.tiktok?.privacy_level === "SELF_ONLY" ? "Open private TikTok video" : "View published video"}</a>}

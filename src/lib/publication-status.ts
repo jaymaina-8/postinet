@@ -29,7 +29,8 @@ export function publicationProgress(status: string, providerStatus?: string | nu
   return null;
 }
 
-export function tikTokPublicationLabel(status: string, providerStatus?: string | null, mode?: string | null) {
+export function tikTokPublicationLabel(status: string, providerStatus?: string | null, mode?: string | null, privacy?: string | null) {
+  if (status === "published" && mode !== "inbox" && privacy === "SELF_ONLY") return "Published · Only me";
   if (mode === "inbox" && providerStatus === "awaiting_creator_action") return "Awaiting creator action";
   const inProgress = publicationProgress(status, providerStatus);
   if (inProgress) return inProgress;
@@ -53,6 +54,11 @@ export type RecoveryPost = {
 };
 
 export function canRetryPublication(post: RecoveryPost) {
+  if (post.platform === "tiktok") {
+    return post.status === "failed" && post.provider_status === "tiktok_pre_submit_failed" &&
+      post.published_once === false && !post.provider_post_id && !post.platform_post_id &&
+      !post.youtube_video_id && !post.provider_container_id;
+  }
   return post.status === "failed" && post.published_once === false &&
     (post.provider_status === "retryable_failure" || post.provider_status === "reconnect_required") &&
     ["facebook", "instagram", "youtube"].includes(post.platform ?? "") &&

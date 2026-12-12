@@ -54,7 +54,7 @@ export async function POST(req: NextRequest) {
     if (!extension) return reply("Unsupported image or video format.", 415);
     if (!Number.isSafeInteger(size) || size < 1) return reply("Choose a non-empty file.", 400);
     if (direct && purpose === "tiktok-video") {
-      const validationError = validateTikTokVideoSelection({ type, size }, { sandbox: process.env.TIKTOK_SANDBOX !== "false" });
+      const validationError = validateTikTokVideoSelection({ type, size });
       if (validationError) return reply(validationError, 400);
     }
     if (size > (direct ? mediaLimit : thumbnail ? maxThumbnailSize : fallbackLimit)) return reply("The file exceeds the upload limit.", 413);

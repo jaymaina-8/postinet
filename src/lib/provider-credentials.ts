@@ -33,7 +33,7 @@ function safeCredentialError(message: string): Error {
   return new Error(message);
 }
 
-async function resolveOwnedAccount(userId: string, platform: ProviderPlatform, destinationId: string) {
+async function resolveOwnedAccount(userId: string, platform: ProviderPlatform, destinationId: string, signal?: AbortSignal) {
   if (platform === "facebook") {
     const { data, error } = await supabaseAdmin
       .from("connected_accounts")
@@ -50,13 +50,13 @@ async function resolveOwnedAccount(userId: string, platform: ProviderPlatform, d
     return { kind: "connected_account" as const, record: data };
   }
 
-  const { data, error } = await supabaseAdmin
+  const lookup = supabaseAdmin
     .from("platform_accounts")
     .select("id,user_id,platform,platform_account_id,connection_status,token_expires_at")
     .eq("user_id", userId)
     .eq("platform", platform)
-    .eq("platform_account_id", destinationId)
-    .maybeSingle();
+    .eq("platform_account_id", destinationId);
+  const { data, error } = await (signal ? lookup.abortSignal(signal) : lookup).maybeSingle();
   if (error || !data) throw safeCredentialError("Provider destination is unavailable.");
   assertCredentialAccountIdentity(
     { user_id: userId, platform, destination_id: destinationId },
@@ -72,8 +72,9 @@ export async function getProviderCredential(input: {
   userId: string;
   platform: ProviderPlatform;
   destinationId: string;
+  signal?: AbortSignal;
 }): Promise<ProviderCredential> {
-  const owned = await resolveOwnedAccount(input.userId, input.platform, input.destinationId);
+  const owned = await resolveOwnedAccount(input.userId, input.platform, input.destinationId, input.signal);
   // Facebook and YouTube retain one authoritative writer during rollout.
   if (input.platform === "facebook") {
     const { data } = await supabaseAdmin
@@ -125,13 +126,13 @@ export async function getProviderCredential(input: {
   }
 
   if (input.platform === "instagram" || input.platform === "tiktok") {
-    const { data: isolated } = await supabaseAdmin
+    const lookup = supabaseAdmin
       .from("platform_account_credentials")
       .select("access_token,refresh_token,expires_at,scopes,updated_at")
       .eq("platform_account_id", owned.record.id)
       .eq("user_id", input.userId)
-      .eq("platform", input.platform)
-      .maybeSingle();
+      .eq("platform", input.platform);
+    const { data: isolated } = await (input.signal ? lookup.abortSignal(input.signal) : lookup).maybeSingle();
     if (isolated?.access_token) {
       return {
         accountKind: owned.kind,
@@ -174,7 +175,7 @@ export async function upsertProviderCredential(input: CredentialWrite): Promise<
   throw safeCredentialError("Provider credential storage failed.");
 }
 
-export async function rotateProviderCredential(input: CredentialWrite & { expectedUpdatedAt: string | null }): Promise<boolean> {
+export async function rotateProviderCredential(input: CredentialWrite & { expectedUpdatedAt: string | null }, signal?: AbortSignal): Promise<boolean> {
   if (input.platform === "facebook" || input.platform === "youtube") return false;
   if (input.accountKind !== "platform_account") throw safeCredentialError("Provider credential rotation failed.");
   const update = supabaseAdmin
@@ -191,7 +192,7 @@ export async function rotateProviderCredential(input: CredentialWrite & { expect
     .eq("user_id", input.userId)
     .eq("platform", input.platform);
   const guarded = input.expectedUpdatedAt === null ? update.is("updated_at", null) : update.eq("updated_at", input.expectedUpdatedAt);
-  const { data, error } = await guarded.select("platform_account_id").maybeSingle();
+  const { data, error } = await (signal ? guarded.abortSignal(signal) : guarded).select("platform_account_id").maybeSingle();
   if (!error && data) return true;
   throw safeCredentialError("Provider connection changed during refresh. Try again.");
 }
@@ -214,7 +215,7 @@ export async function updateOwnedYouTubeCredential(
   return data.updated_at ?? null;
 }
 
-export async function claimTikTokCredentialRefresh(userId: string, credential: ProviderCredential) {
+export async function claimTikTokCredentialRefresh(userId: string, credential: ProviderCredential, signal?: AbortSignal) {
   // Token refresh has a 15-second timeout. Reserve a short interval in the
   // existing row so concurrent server instances don't both rotate the token.
   const now = Date.now();
@@ -224,7 +225,7 @@ export async function claimTikTokCredentialRefresh(userId: string, credential: P
   const update = supabaseAdmin.from("platform_account_credentials").update({ updated_at: new Date(now).toISOString() })
     .eq("platform_account_id", credential.accountRecordId).eq("user_id", userId).eq("platform", "tiktok");
   const guarded = credential.updatedAt === null ? update.is("updated_at", null) : update.eq("updated_at", credential.updatedAt);
-  const { data, error } = await guarded.select("updated_at").maybeSingle();
+  const { data, error } = await (signal ? guarded.abortSignal(signal) : guarded).select("updated_at").maybeSingle();
   if (error || !data?.updated_at) throw safeCredentialError("TikTok connection changed during refresh. Try again.");
   return data.updated_at as string;
 }

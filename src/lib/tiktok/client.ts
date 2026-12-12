@@ -1,4 +1,5 @@
 import { TIKTOK_API_BASE } from "./config.ts";
+import { tiktokSignal } from "./deadline.ts";
 
 type TikTokError = { error?: { code?: string; message?: string; log_id?: string } };
 export class TikTokProviderError extends Error {
@@ -22,10 +23,10 @@ async function parse<T>(response: Response, ambiguous = false, operation: string
   return body;
 }
 
-async function api<T>(path: string, accessToken: string, body?: unknown, ambiguous = false) {
+async function api<T>(path: string, accessToken: string, body?: unknown, ambiguous = false, signal?: AbortSignal) {
   try {
     const response = await fetch(`${TIKTOK_API_BASE}${path}`, {
-      method: body === undefined ? "GET" : "POST", signal: AbortSignal.timeout(30_000),
+      method: body === undefined ? "GET" : "POST", signal: tiktokSignal(30_000, signal),
       headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json; charset=UTF-8" }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -57,17 +58,17 @@ export async function exchangeTikTokCode(code: string, input: { clientKey: strin
   const response = await fetch(`${TIKTOK_API_BASE}/v2/oauth/token/`, { method: "POST", signal: AbortSignal.timeout(15_000), headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: new URLSearchParams({ client_key: input.clientKey, client_secret: input.clientSecret, code, grant_type: "authorization_code", redirect_uri: input.redirectUri }) });
   return parseTokens(response, "oauth_exchange");
 }
-export async function refreshTikTokToken(refreshToken: string, input: { clientKey: string; clientSecret: string }) {
-  const response = await fetch(`${TIKTOK_API_BASE}/v2/oauth/token/`, { method: "POST", signal: AbortSignal.timeout(15_000), headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: new URLSearchParams({ client_key: input.clientKey, client_secret: input.clientSecret, refresh_token: refreshToken, grant_type: "refresh_token" }) });
+export async function refreshTikTokToken(refreshToken: string, input: { clientKey: string; clientSecret: string }, signal?: AbortSignal) {
+  const response = await fetch(`${TIKTOK_API_BASE}/v2/oauth/token/`, { method: "POST", signal: tiktokSignal(15_000, signal), headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: new URLSearchParams({ client_key: input.clientKey, client_secret: input.clientSecret, refresh_token: refreshToken, grant_type: "refresh_token" }) });
   return parseTokens(response, "oauth_refresh");
 }
 export async function getTikTokUser(accessToken: string) {
   return api<{ data: { user: { open_id: string; union_id?: string; display_name?: string; avatar_url?: string } } }>("/v2/user/info/?fields=open_id,union_id,display_name,avatar_url", accessToken);
 }
 export type TikTokCreatorInfo = { creator_avatar_url?: string; creator_username?: string; creator_nickname?: string; privacy_level_options: string[]; comment_disabled: boolean; duet_disabled: boolean; stitch_disabled: boolean; max_video_post_duration_sec: number };
-export async function queryTikTokCreatorInfo(accessToken: string) { return api<{ data: TikTokCreatorInfo }>("/v2/post/publish/creator_info/query/", accessToken, {}); }
-export async function initializeTikTokDirectPost(accessToken: string, body: unknown) { return api<{ data: { publish_id: string; upload_url?: string } }>("/v2/post/publish/video/init/", accessToken, body, true); }
-export async function initializeTikTokInboxUpload(accessToken: string, body: unknown) { return api<{ data: { publish_id: string; upload_url?: string } }>("/v2/post/publish/inbox/video/init/", accessToken, body, true); }
+export async function queryTikTokCreatorInfo(accessToken: string, signal?: AbortSignal) { return api<{ data: TikTokCreatorInfo }>("/v2/post/publish/creator_info/query/", accessToken, {}, false, signal); }
+export async function initializeTikTokDirectPost(accessToken: string, body: unknown, signal?: AbortSignal) { return api<{ data: { publish_id: string; upload_url?: string } }>("/v2/post/publish/video/init/", accessToken, body, true, signal); }
+export async function initializeTikTokInboxUpload(accessToken: string, body: unknown, signal?: AbortSignal) { return api<{ data: { publish_id: string; upload_url?: string } }>("/v2/post/publish/inbox/video/init/", accessToken, body, true, signal); }
 export async function fetchTikTokStatus(accessToken: string, publishId: string) { return api<{ data: { status: string; fail_reason?: string; publicaly_available_post_id?: Array<string | number>; uploaded_bytes?: number; downloaded_bytes?: number } }>("/v2/post/publish/status/fetch/", accessToken, { publish_id: publishId }); }
 
 const providerMessages: Record<string, { message: string; category: string }> = {
@@ -93,7 +94,10 @@ const providerMessages: Record<string, { message: string; category: string }> = 
 const safeLocalMessages = [
   "Choose Direct Post or Send to TikTok.", "TikTok Direct Post is disabled.", "Send to TikTok is disabled.",
   "TikTok destination and video are required.", "TikTok publishing consent is required.", "TikTok destination is unavailable.",
-  "TikTok requires an MP4, MOV, or WebM video.", "TikTok Sandbox videos must be 20 MiB or smaller.",
+  "TikTok requires an MP4, MOV, or WebM video.", "Postinet TikTok videos must be 20 MiB or smaller.",
+  "Choose a readable MP4, MOV, or WebM video with a valid video stream.",
+  "TikTok video validation is busy. Try again shortly.",
+  "TikTok delivery ran out of preparation time. Try again shortly.",
   "Select an available TikTok privacy option.", "Unaudited TikTok apps can only use Only me privacy.",
   "Comments are unavailable for this creator.", "Duet is unavailable for this creator.", "Stitch is unavailable for this creator.",
   "Choose whether the commercial content promotes your brand or a third party.",

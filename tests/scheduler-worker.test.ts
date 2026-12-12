@@ -21,12 +21,25 @@ test("scheduler claims and recovery against a mocked PostgREST queue", async (t)
   let holdCredential: (() => Promise<void>) | undefined;
   let databaseDown = false;
   let clock = now;
+  let tiktokScopes = ["video.publish"];
   const delivered = { status: "published", published_once: true, provider_post_id: "mock-receipt" };
   const row = (id: string, values: Row = {}) => ({
     id, status: "scheduled", platform: "facebook", user_id: "owner", platform_account_id: id,
     scheduled_at: old, updated_at: old, published_once: false, ...values,
   });
   const mocked = Object.assign(globalThis, { schedulerFixture: {
+    getTikTokCredential: async (userId: string, accountId: string) => {
+      assert.equal(userId, "owner");
+      assert.equal(accountId, "mock-tiktok-account");
+      return { accessToken: "mock", scopes: tiktokScopes };
+    },
+    transferTikTokVideo: async () => {
+      const post = rows.find((entry) => entry.platform === "tiktok")!;
+      assert.equal(post.provider_receipt?.tiktok?.publish_id, "tiktok-receipt");
+      assert.equal(post.provider_receipt?.tiktok?.privacy_level, "SELF_ONLY");
+      assert.equal(post.published_once, true);
+      deliveries.push(post.id);
+    },
     after: (callback: () => Promise<void>) => jobs.push(callback),
     getCredential: async ({ userId, platform, destinationId }: Row) => {
       assert.equal(rows.find((post) => post.platform_account_id === destinationId)?.user_id, userId);
@@ -53,6 +66,9 @@ test("scheduler claims and recovery against a mocked PostgREST queue", async (t)
     },
     db: {
       from(table: string) {
+        if (table === "platform_accounts") {
+          return { select() { return this; }, eq() { return this; }, abortSignal() { return this; }, async maybeSingle() { return { data: { id: "mock-tiktok-account" } }; } };
+        }
         if (table !== "posts") {
           let pageId = "";
           return { select() { return this; }, eq(key: string, id: string) { if (key === "facebook_page_id") pageId = id; return this; },
@@ -108,7 +124,10 @@ test("scheduler claims and recovery against a mocked PostgREST queue", async (t)
               }
               return 0;
             });
-            const data = selected.slice(0, limit).map((post) => ({ ...post }));
+            const data = selected.slice(0, limit).map((post) => {
+              if (values) Object.assign(post, values);
+              return { ...post };
+            });
             if (due && onDue) { const act = onDue; onDue = undefined; act(); }
             resolve({ data, count: selected.length });
           },
@@ -138,7 +157,10 @@ test("scheduler claims and recovery against a mocked PostgREST queue", async (t)
       }`,
     "@/lib/meta-publication": "export const metaPublicationFields = '*'; export const reconcileMetaPublication = globalThis.schedulerFixture.check;",
     "@/lib/youtube/reconcile": "export const reconciliationFields = 'id,user_id,platform,platform_account_id,status'; export const reconcileYouTube = globalThis.schedulerFixture.check;",
-    "@/lib/tiktok/delivery": "export const deliverTikTokPost = () => { throw Error('disabled'); };",
+    "./account.ts": "export const getTikTokCredential = globalThis.schedulerFixture.getTikTokCredential;",
+    "./media.ts": `export const inspectTrustedTikTokVideo = async (_url, _user, useVideo) => useVideo({ type: 'video/mp4', videoSize: 100, chunkSize: 100, totalChunkCount: 1, durationSec: 2 });
+      export const assertTikTokVideoDuration = (video, max) => { if (video.durationSec > max) throw Error('duration exceeded'); };
+      export const transferTikTokVideo = globalThis.schedulerFixture.transferTikTokVideo;`,
     "@/lib/tiktok/reconcile": "export const tikTokReconciliationFields = '*'; export const reconcileTikTokPost = globalThis.schedulerFixture.check;",
   };
   const hooks = registerHooks({ resolve(name, context, next) {
@@ -186,6 +208,71 @@ test("scheduler claims and recovery against a mocked PostgREST queue", async (t)
       assert.equal((await invoke()).status, 503);
       assert.equal(jobs.length, 0);
       process.env.PUBLISHING_ENABLED = "true";
+    });
+    await t.test("immediate and scheduled TikTok each claim once and save the receipt before transfer", async () => {
+      const originalFetch = globalThis.fetch;
+      const priorSandbox = process.env.TIKTOK_SANDBOX;
+      let submissions = 0;
+      const post = (status: string) => row("tiktok-video", {
+        platform: "tiktok", status, media_url: "https://mock.test/video.mp4", publishing_mode: "direct",
+        publishing_consent_at: old, tiktok_settings: { consent: true, musicUsageConfirmed: true, privacyLevel: "SELF_ONLY", videoDurationSec: 0.1 },
+      });
+      try {
+        process.env.TIKTOK_SANDBOX = "true";
+        globalThis.fetch = async (url, init) => {
+          const path = new URL(String(url)).pathname;
+          if (path.includes("creator_info")) return Response.json({ data: { privacy_level_options: ["SELF_ONLY"], max_video_post_duration_sec: 60 }, error: { code: "ok" } });
+          assert.match(path, /video\/init/);
+          assert.equal(JSON.parse(String(init?.body)).post_info.privacy_level, "SELF_ONLY");
+          submissions++;
+          return Response.json({ data: { publish_id: "tiktok-receipt", upload_url: "https://upload.tiktokapis.com/mock" }, error: { code: "ok" } });
+        };
+        const immediate = await import("../src/app/api/tiktok/post/route.ts");
+        const send = () => immediate.POST(new Request("https://mock.test", {
+          method: "POST", body: JSON.stringify({ postId: "tiktok-video" }),
+        }) as unknown as NextRequest);
+        reset(post("draft"));
+        assert.equal((await send()).status, 503);
+        assert.equal(rows[0].status, "draft");
+        process.env.TIKTOK_DIRECT_POST_ENABLED = "true";
+        process.env.TIKTOK_UPLOAD_ENABLED = "true";
+        tiktokScopes = [];
+        assert.equal((await send()).status, 409);
+        assert.equal(rows[0].provider_status, "tiktok_pre_submit_failed");
+        assert.equal(submissions, 0);
+        tiktokScopes = ["video.publish"];
+        const immediateResults = await Promise.all([send(), send()]);
+        assert.ok(immediateResults.some((result) => result.ok));
+        assert.equal(submissions, 1);
+        assert.equal((await send()).status, 200);
+        assert.equal(submissions, 1);
+        reset(post("scheduled"));
+        await Promise.all([enqueue(), enqueue()]);
+        await Promise.all(jobs.splice(0).map((job) => job()));
+        assert.deepEqual(deliveries, ["tiktok-video"]);
+        assert.equal(submissions, 2);
+        assert.equal(rows[0].provider_status, "processing");
+        reset(post("draft"));
+        const respond = globalThis.fetch;
+        globalThis.fetch = async (url, init) => {
+          if (new URL(String(url)).pathname.endsWith("/video/init/")) {
+            submissions++;
+            throw new Error("mock ambiguous provider network failure");
+          }
+          return respond(url, init);
+        };
+        assert.equal((await send()).status, 409);
+        assert.equal(rows[0].provider_status, "outcome_unknown");
+        assert.equal((await send()).status, 409);
+        assert.equal(submissions, 3);
+      } finally {
+        globalThis.fetch = originalFetch;
+        process.env.TIKTOK_DIRECT_POST_ENABLED = "false";
+        process.env.TIKTOK_UPLOAD_ENABLED = "false";
+        if (priorSandbox === undefined) delete process.env.TIKTOK_SANDBOX;
+        else process.env.TIKTOK_SANDBOX = priorSandbox;
+        tiktokScopes = ["video.publish"];
+      }
     });
     await t.test("duplicate cron invocations publish each overdue row once", async () => {
       reset(row("overdue"), row("future", { scheduled_at: "2099-01-01T00:00:00Z" }));

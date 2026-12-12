@@ -9,6 +9,12 @@ try {
 }
 
 const nextConfig = {
+  serverExternalPackages: ["mediabunny"],
+  outputFileTracingIncludes: {
+    "/api/posts/draft": ["./node_modules/mediabunny/package.json", "./node_modules/mediabunny/dist/bundles/mediabunny.node.cjs"],
+    "/api/tiktok/post": ["./node_modules/mediabunny/package.json", "./node_modules/mediabunny/dist/bundles/mediabunny.node.cjs"],
+    "/api/cron/publish-scheduled": ["./node_modules/mediabunny/package.json", "./node_modules/mediabunny/dist/bundles/mediabunny.node.cjs"],
+  },
   reactStrictMode: true,
   images: {
     remotePatterns: [
