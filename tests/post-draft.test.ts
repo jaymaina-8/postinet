@@ -66,7 +66,7 @@ test("draft API saves and edits owned destinations without queueing or duplicati
   try {
     const { GET, PUT, DELETE } = await import("../src/app/api/posts/draft/route.ts");
     const { NextRequest } = await import("next/server");
-    const url = "https://postinet.pro/api/posts/draft";
+    const url = "https://postinet.com/api/posts/draft";
     const save = (body: Row) => PUT(new NextRequest(url, { method: "PUT", body: JSON.stringify(body) }));
     const read = (id: string) => GET(new NextRequest(`${url}?id=${id}`));
     const remove = (id: string) => DELETE(new NextRequest(`${url}?id=${id}`, { method: "DELETE" }));

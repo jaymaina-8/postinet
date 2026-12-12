@@ -2,7 +2,7 @@
 
 import supabase from "@/lib/supabaseClient";
 
-const PROD_CALLBACK_URL = "https://postinet.pro/auth/callback";
+const PROD_CALLBACK_URL = "https://postinet.com/auth/callback";
 
 function getGoogleOAuthRedirectTo(): string {
   // Requirement: canonical Postinet URL in prod; localhost callback in local dev.

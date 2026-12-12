@@ -18,7 +18,7 @@ Go to: https://developers.facebook.com/apps/4311453579077727/settings/basic/
 
 **App Domains** field - Add these domains (one per line):
 ```
-postinet.pro
+postinet.com
 *.vercel.app
 ewzslshgbjhecfruvsna.supabase.co
 ```
@@ -34,7 +34,7 @@ Go to: https://developers.facebook.com/apps/4311453579077727/fb-login/settings/
 **Valid OAuth Redirect URIs** - Add:
 ```
 https://ewzslshgbjhecfruvsna.supabase.co/auth/v1/callback
-https://postinet.pro/api/facebook/exchange
+https://postinet.com/api/facebook/exchange
 https://*.vercel.app/api/facebook/exchange
 ```
 
@@ -90,7 +90,7 @@ Go to: https://developers.facebook.com/apps/4311453579077727/settings/basic/
 
 **App Domains** field - Add these domains (one per line):
 ```
-postinet.pro
+postinet.com
 *.vercel.app
 ewzslshgbjhecfruvsna.supabase.co
 ```
@@ -106,7 +106,7 @@ Go to: https://developers.facebook.com/apps/4311453579077727/fb-login/settings/
 **Valid OAuth Redirect URIs** - Add:
 ```
 https://ewzslshgbjhecfruvsna.supabase.co/auth/v1/callback
-https://postinet.pro/api/facebook/exchange
+https://postinet.com/api/facebook/exchange
 https://*.vercel.app/api/facebook/exchange
 ```
 
@@ -165,7 +165,7 @@ Go to: https://developers.facebook.com/apps/4311453579077727/settings/basic/
 
 **App Domains** field - Add these domains (one per line):
 ```
-postinet.pro
+postinet.com
 *.vercel.app
 ewzslshgbjhecfruvsna.supabase.co
 ```
@@ -181,7 +181,7 @@ Go to: https://developers.facebook.com/apps/4311453579077727/fb-login/settings/
 **Valid OAuth Redirect URIs** - Add:
 ```
 https://ewzslshgbjhecfruvsna.supabase.co/auth/v1/callback
-https://postinet.pro/api/facebook/exchange
+https://postinet.com/api/facebook/exchange
 https://*.vercel.app/api/facebook/exchange
 ```
 
@@ -237,7 +237,7 @@ Go to: https://developers.facebook.com/apps/4311453579077727/settings/basic/
 
 **App Domains** field - Add these domains (one per line):
 ```
-postinet.pro
+postinet.com
 *.vercel.app
 ewzslshgbjhecfruvsna.supabase.co
 ```
@@ -253,7 +253,7 @@ Go to: https://developers.facebook.com/apps/4311453579077727/fb-login/settings/
 **Valid OAuth Redirect URIs** - Add:
 ```
 https://ewzslshgbjhecfruvsna.supabase.co/auth/v1/callback
-https://postinet.pro/api/facebook/exchange
+https://postinet.com/api/facebook/exchange
 https://*.vercel.app/api/facebook/exchange
 ```
 

@@ -92,7 +92,7 @@ export default function ChangelogPage() {
 
         <div className="px-4 max-w-[720px] mx-auto space-y-6 text-zinc-300 leading-relaxed">
           <p>
-            We’re working on more platforms and smarter scheduling. If you have feedback or feature requests, reach out at support@postinet.pro or from the help section in the app.
+            We’re working on more platforms and smarter scheduling. If you have feedback or feature requests, reach out at support@postinet.com or from the help section in the app.
           </p>
         </div>
 

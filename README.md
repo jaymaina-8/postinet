@@ -1,7 +1,7 @@
 # POSTINET AI — Production Architecture & Master Guide
 
 > **Tagline**: *Upload once. Schedule everywhere. Post with peace of mind.*  
-> **Production Domain**: [https://postinet.pro](https://postinet.pro)  
+> **Production Domain**: [https://postinet.com](https://postinet.com)
 > **Tech Stack**: Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4, Framer Motion, Supabase (Auth, Postgres DB, Storage), Meta Graph API, YouTube Data API v3.
 
 ---
@@ -160,7 +160,7 @@ SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
 # ------------------------------------------------------------------------------
 # 2. APPLICATION CONFIGURATION
 # ------------------------------------------------------------------------------
-# Local dev: http://localhost:3000 | Production: https://postinet.pro
+# Local dev: http://localhost:3000 | Production: https://postinet.com
 NEXT_PUBLIC_APP_URL=http://localhost:3000
 
 # ------------------------------------------------------------------------------

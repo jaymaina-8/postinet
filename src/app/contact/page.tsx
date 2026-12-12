@@ -24,7 +24,7 @@ const CONTACT_ITEMS = [
     title: "Don't have an account or have trouble logging in?",
     content: (
       <>
-        We're here to help. <a href="mailto:support@postinet.pro">Contact us</a>{" "}
+        We're here to help. <a href="mailto:support@postinet.com">Contact us</a>{" "}
         and we'll get back to you as soon as we can.
       </>
     ),
@@ -35,7 +35,7 @@ const CONTACT_ITEMS = [
       <>
         For teams and organizations that need more seats, priority support, or
         custom workflows,{" "}
-        <a href="mailto:business@postinet.pro">contact our business sales
+        <a href="mailto:business@postinet.com">contact our business sales
         team</a>.
       </>
     ),
@@ -45,7 +45,7 @@ const CONTACT_ITEMS = [
     content: (
       <>
         We're building an affiliate program for creators and educators.{" "}
-        <a href="mailto:affiliates@postinet.pro">Submit an affiliate request
+        <a href="mailto:affiliates@postinet.com">Submit an affiliate request
         form</a> and we'll reach out with details.
       </>
     ),

@@ -8,12 +8,14 @@ on:
 
 jobs:
   publish:
+    # Keep the backup publisher paused until scheduling is explicitly approved.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     steps:
       - name: Call publish-scheduled endpoint
         run: |
           echo "Calling publish-scheduled cron..."
-          http_code=$(curl -sS -o response.json -w "%{http_code}" -X POST https://postinet.pro/api/cron/publish-scheduled \
+          http_code=$(curl -sS -o response.json -w "%{http_code}" -X POST https://postinet.com/api/cron/publish-scheduled \
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}")
           cat response.json
           if [ "$http_code" -ge 200 ] && [ "$http_code" -lt 300 ]; then

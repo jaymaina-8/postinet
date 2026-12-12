@@ -69,7 +69,7 @@ const RESOURCE_LINKS = [
   { label: "How it works", href: "/how-it-works" },
   { label: "Help center", href: "/help-center" },
   { label: "Pricing", href: "/pricing" },
-  { label: "Contact", href: "mailto:support@postinet.pro" },
+  { label: "Contact", href: "mailto:support@postinet.com" },
 ];
 
 /**
