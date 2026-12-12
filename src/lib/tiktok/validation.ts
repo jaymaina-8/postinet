@@ -18,5 +18,5 @@ export function validateTikTokDirectSettings(settings: TikTokSettings, creator: 
 }
 
 export function directPostInfo(settings: TikTokSettings) {
-  return { privacy_level: settings.privacyLevel, title: undefined, disable_comment: !settings.allowComment, disable_duet: !settings.allowDuet, disable_stitch: !settings.allowStitch, brand_content_toggle: Boolean(settings.brandContent), brand_organic_toggle: Boolean(settings.brandOrganic), is_aigc: Boolean(settings.isAigc) };
+  return { privacy_level: settings.privacyLevel, title: undefined, disable_comment: !settings.allowComment, disable_duet: !settings.allowDuet, disable_stitch: !settings.allowStitch, brand_content_toggle: settings.brandContent === true, brand_organic_toggle: settings.brandOrganic === true, is_aigc: settings.isAigc === true };
 }

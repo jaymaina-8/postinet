@@ -50,11 +50,11 @@ test("TikTok OAuth state is user-bound, expiring, and rejects replay cookie chan
   assert.equal(validateTikTokOAuthState({ state: pair.state, cookieValue: "changed", userId: "user-a", secret, now }), false);
 });
 
-test("TikTok chunk plan respects whole-file and bounded multi-chunk uploads", () => {
+test("TikTok chunk plan uses one whole-file chunk within the Postinet cap", () => {
   assert.deepEqual(createTikTokChunkPlan(1024), { videoSize: 1024, chunkSize: 1024, totalChunkCount: 1 });
-  const plan = createTikTokChunkPlan(130 * 1024 * 1024);
-  assert.ok(plan.chunkSize >= 5 * 1024 * 1024 && plan.chunkSize <= 64 * 1024 * 1024);
-  assert.ok(plan.totalChunkCount >= 3);
+  const maximum = 20 * 1024 * 1024;
+  assert.deepEqual(createTikTokChunkPlan(maximum), { videoSize: maximum, chunkSize: maximum, totalChunkCount: 1 });
+  assert.throws(() => createTikTokChunkPlan(maximum + 1), /20 MiB/);
   assert.throws(() => createTikTokChunkPlan(0));
 });
 
@@ -88,6 +88,7 @@ test("TikTok inbox delivery and private Direct Post have accurate presentation s
   assert.equal(mapTikTokPublicationState("PROCESSING_UPLOAD", "direct"), "processing");
   assert.equal(tikTokPublicationLabel("published", "published", "inbox"), "Published");
   assert.equal(tikTokPublicationLabel("published", "published", "direct"), "Published");
+  assert.equal(tikTokPublicationLabel("published", "published", "direct", "SELF_ONLY"), "Published · Only me");
 });
 
 test("TikTok privileged routes bind reads and writes to authenticated ownership and atomic claims", () => {

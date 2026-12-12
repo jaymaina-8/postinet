@@ -173,7 +173,7 @@ function Composer({ draftId }: { draftId: string | null }) {
       return;
     }
     if (hasTikTok) {
-      const validationError = validateTikTokVideoSelection(selectedFiles[0], { sandbox: tiktokCapabilities?.sandbox !== false });
+      const validationError = validateTikTokVideoSelection(selectedFiles[0]);
       if (validationError) {
         setError(validationError); setFile(null); setAdditionalFiles([]); setUploadedMediaUrl(null); setUploadedMediaItems([]); setLocalPreviewUrl(null); return;
       }
@@ -185,7 +185,7 @@ function Composer({ draftId }: { draftId: string | null }) {
       video.onloadedmetadata = () => {
         const duration = Number.isFinite(video.duration) ? video.duration : null;
         if (!duration || duration <= 0) { URL.revokeObjectURL(objectUrl); setError("Could not verify the TikTok video duration."); setFile(null); setAdditionalFiles([]); setVideoDuration(null); return; }
-        const validationError = hasTikTok ? validateTikTokVideoSelection({ type: selectedFiles[0].type, size: selectedFiles[0].size, durationSec: duration }, { sandbox: tiktokCapabilities?.sandbox !== false, maxDurationSec: creatorInfo?.max_video_post_duration_sec }) : null;
+        const validationError = hasTikTok ? validateTikTokVideoSelection({ type: selectedFiles[0].type, size: selectedFiles[0].size, durationSec: duration }, { maxDurationSec: tiktokMode === "direct" ? creatorInfo?.max_video_post_duration_sec : null }) : null;
         URL.revokeObjectURL(objectUrl);
         if (validationError) { setError(validationError); setFile(null); setAdditionalFiles([]); setVideoDuration(null); return; }
         setVideoDuration(duration); setError(null);
@@ -206,7 +206,7 @@ function Composer({ draftId }: { draftId: string | null }) {
     if (hasTikTok) {
       if (!videoDuration) throw new Error("Could not verify the TikTok video duration. Choose the video again.");
       const validationError = validateTikTokVideoSelection({ type: file.type, size: file.size, durationSec: videoDuration }, {
-        sandbox: tiktokCapabilities?.sandbox !== false, maxDurationSec: tiktokMode === "direct" ? creatorInfo?.max_video_post_duration_sec : null,
+        maxDurationSec: tiktokMode === "direct" ? creatorInfo?.max_video_post_duration_sec : null,
       });
       if (validationError) throw new Error(validationError);
     }

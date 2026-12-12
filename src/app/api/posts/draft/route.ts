@@ -1,4 +1,4 @@
-import { boundedBody } from "@/lib/api-limits";
+import { boundedBody, limitApi } from "@/lib/api-limits";
 import { NextRequest, NextResponse } from "next/server";
 import { isValidPlatform } from "@/lib/platforms";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -6,10 +6,10 @@ import supabaseAdmin from "@/lib/supabaseAdmin";
 import { ownedMediaUrl } from "@/lib/owned-media";
 import { getTikTokCredential } from "@/lib/tiktok/account";
 import { getTikTokModeCapabilities, tikTokPublicPostingAllowed } from "@/lib/tiktok/config";
-import { inspectTrustedTikTokVideo } from "@/lib/tiktok/media";
+import { assertTikTokVideoDuration, inspectTrustedTikTokVideo } from "@/lib/tiktok/media";
 import { logTikTokError, queryTikTokCreatorInfo } from "@/lib/tiktok/client";
-import { validateTikTokVideoSelection } from "@/lib/tiktok/media-validation";
 import { type TikTokSettings, validateTikTokDirectSettings } from "@/lib/tiktok/validation";
+import { tiktokSignal } from "@/lib/tiktok/deadline";
 
 const fields = "id,platform,platform_account_id,content,title,description,visibility,yt_upload_type,media_url,media_type,media_items";
 const tiktokFields = `${fields},publishing_mode,tiktok_settings` as const;
@@ -54,13 +54,19 @@ export async function PUT(request: NextRequest) {
     return reply("Choose a valid draft and destination.", 400);
   }
   const { id, platform, accountId, editing } = body;
+  const preparingTikTok = platform === "tiktok" && body.prepareDelivery === true;
+  if (preparingTikTok) {
+    const limited = limitApi("tiktok-draft-validation", user.id, 6);
+    if (limited) return limited;
+  }
+  const preflight = preparingTikTok ? tiktokSignal(65_000, request.signal) : undefined;
   if (body.prepareDelivery === true && editing) return reply("Use a new post for delivery.", 400);
   const accountTable = platform === "facebook" ? "connected_accounts" : "platform_accounts";
   const accountColumn = platform === "facebook" ? "facebook_page_id" : "platform_account_id";
   let accountQuery = supabaseAdmin.from(accountTable).select("id")
     .eq("user_id", user.id).eq("platform", platform).eq(accountColumn, accountId);
   if (platform === "instagram" || platform === "tiktok") accountQuery = accountQuery.eq("connection_status", "connected");
-  const { data: account, error: accountError } = await accountQuery.maybeSingle();
+  const { data: account, error: accountError } = await (preflight ? accountQuery.abortSignal(tiktokSignal(8_000, preflight)) : accountQuery).maybeSingle();
   if (accountError) return reply("Could not verify the destination.", 500);
   if (!account) return reply("Destination is unavailable.", 404);
 
@@ -88,7 +94,10 @@ export async function PUT(request: NextRequest) {
     mode: body.tiktokSettings.mode === "direct" ? "direct" : "inbox",
     privacyLevel: typeof body.tiktokSettings.privacyLevel === "string" ? body.tiktokSettings.privacyLevel : null,
     allowComment: Boolean(body.tiktokSettings.allowComment), allowDuet: Boolean(body.tiktokSettings.allowDuet), allowStitch: Boolean(body.tiktokSettings.allowStitch),
-    commercialContent: Boolean(body.tiktokSettings.commercialContent), brandContent: Boolean(body.tiktokSettings.brandContent), brandOrganic: Boolean(body.tiktokSettings.brandOrganic), isAigc: Boolean(body.tiktokSettings.isAigc),
+    commercialContent: body.tiktokSettings.commercialContent === true,
+    brandContent: body.tiktokSettings.commercialContent === true && body.tiktokSettings.brandContent === true,
+    brandOrganic: body.tiktokSettings.commercialContent === true && body.tiktokSettings.brandOrganic === true,
+    isAigc: body.tiktokSettings.isAigc === true,
     musicUsageConfirmed: Boolean(body.tiktokSettings.musicUsageConfirmed), consent: deliveryConsent,
     videoDurationSec: Number.isFinite(body.tiktokSettings.videoDurationSec) && body.tiktokSettings.videoDurationSec > 0
       ? Math.round(body.tiktokSettings.videoDurationSec * 1000) / 1000 : null,
@@ -97,20 +106,20 @@ export async function PUT(request: NextRequest) {
   if (tiktok && body.prepareDelivery === true) {
     const mode = tiktokSettings?.mode ?? "inbox";
     let credential;
-    try { credential = await getTikTokCredential(user.id, account.id); }
+    try { credential = await getTikTokCredential(user.id, account.id, preflight); }
     catch { return reply("Reconnect TikTok before publishing or scheduling.", 409); }
     const capability = getTikTokModeCapabilities(credential.scopes)[mode];
     if (!capability.available) return reply(capability.reason || "This TikTok delivery mode is unavailable.", 503);
     if (!primary?.url) return reply("TikTok requires one video.", 400);
     try {
-      const inspected = await inspectTrustedTikTokVideo(primary.url, user.id);
       if (mode === "direct" && tiktokSettings) {
-        const creator = (await queryTikTokCreatorInfo(credential.accessToken)).data;
+        const creator = (await queryTikTokCreatorInfo(credential.accessToken, tiktokSignal(12_000, preflight))).data;
         validateTikTokDirectSettings(tiktokSettings, creator, tikTokPublicPostingAllowed());
-        const durationError = validateTikTokVideoSelection({ type: inspected.type, size: inspected.videoSize, durationSec: tiktokSettings.videoDurationSec }, {
-          sandbox: process.env.TIKTOK_SANDBOX !== "false", maxDurationSec: creator.max_video_post_duration_sec,
-        });
-        if (durationError) throw new Error(durationError);
+        await inspectTrustedTikTokVideo(primary.url, user.id, async (video) => {
+          assertTikTokVideoDuration(video, creator.max_video_post_duration_sec ?? NaN);
+        }, preflight);
+      } else {
+        await inspectTrustedTikTokVideo(primary.url, user.id, async () => {}, preflight);
       }
     }
     catch (error) { return reply(logTikTokError(error, "delivery_preflight", { mode }).message, 400); }
@@ -133,20 +142,22 @@ export async function PUT(request: NextRequest) {
 
   if (!editing) {
     // A retry uses the same primary key. The conflict path never overwrites another row.
-    const { data, error } = await supabaseAdmin.from("posts").upsert({
+    const insert = supabaseAdmin.from("posts").upsert({
       ...content, id, user_id: user.id, platform, platform_account_id: accountId,
       status: "draft", scheduled_at: null, posted_at: null, published_at: null, published_once: false,
-    }, { onConflict: "id", ignoreDuplicates: true }).select("id").maybeSingle();
+    }, { onConflict: "id", ignoreDuplicates: true }).select("id");
+    const { data, error } = await (preflight ? insert.abortSignal(tiktokSignal(8_000, preflight)) : insert).maybeSingle();
     if (error) return reply("Could not save draft.", 500);
     if (data) return NextResponse.json({ id: data.id }, { status: 201 });
     // If the original response was lost, update only the matching owned draft.
   }
 
-  const { data, error } = await supabaseAdmin.from("posts").update({ ...content, updated_at: new Date().toISOString() })
+  const update = supabaseAdmin.from("posts").update({ ...content, updated_at: new Date().toISOString() })
     .eq("id", id).eq("user_id", user.id).eq("platform", platform).eq("platform_account_id", accountId)
     .eq("status", "draft").eq("published_once", false).is("scheduled_at", null)
     .is("posted_at", null).is("published_at", null).is("provider_post_id", null)
-    .is("platform_post_id", null).select("id").maybeSingle();
+    .is("platform_post_id", null).select("id");
+  const { data, error } = await (preflight ? update.abortSignal(tiktokSignal(8_000, preflight)) : update).maybeSingle();
   if (error) return reply("Could not update draft.", 500);
   if (!data) return reply("Draft is unavailable for editing.", editing ? 404 : 409);
   return NextResponse.json({ id: data.id });
