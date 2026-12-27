@@ -84,7 +84,7 @@ async function run(browser) {
   phase = "SMTP recovery request and fresh link";
   const usedLink = await openMail();
   await p.getByRole("heading", { name: "Choose a new password" }).waitFor({ timeout: 10000 }).catch(async err => {
-    for (const heading of ["Open your reset link in the original browser", "Reset link expired", "Application error"]) {
+    for (const heading of ["Open your reset link in the original browser", "This reset link can't be used", "Application error"]) {
       if (await p.getByText(heading, { exact: true }).count()) console.error("Displayed state:", heading);
     }
     throw err;
@@ -95,10 +95,10 @@ async function run(browser) {
   await p.getByLabel("New password", { exact: true }).fill(newPassword);
   await p.getByLabel("Confirm new password", { exact: true }).fill(newPassword);
   await p.getByRole("button", { name: "Update password" }).click();
-  await p.getByRole("heading", { name: "Password updated" }).waitFor();
+  await p.getByRole("heading", { name: "Password updated successfully", exact: true }).waitFor();
   assert.equal(updates, 1);
   phase = "new password sign-in";
-  await p.getByRole("link", { name: "Sign in now" }).click();
+  await p.getByRole("link", { name: "Sign in", exact: true }).click();
   await p.getByLabel("Email", { exact: true }).fill(email);
   await p.getByLabel("Password", { exact: true }).fill(newPassword);
   await p.getByRole("button", { name: "Sign in", exact: true }).click();

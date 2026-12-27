@@ -79,10 +79,10 @@ async function run(browser) {
   await p.getByLabel("New password", { exact: true }).fill("ui-fixture-password");
   await p.getByLabel("Confirm new password", { exact: true }).fill("ui-fixture-password");
   await p.getByRole("button", { name: "Update password" }).click();
-  await p.getByRole("heading", { name: "Password updated" }).waitFor();
+  await p.getByRole("heading", { name: "Password updated successfully", exact: true }).waitFor();
   assert.equal(updates, 1);
   phase = "sign in with updated password and preserve next";
-  await p.getByRole("link", { name: "Sign in now" }).click();
+  await p.getByRole("link", { name: "Sign in", exact: true }).click();
   assert.equal(new URL(p.url()).searchParams.get("next"), next);
   await p.getByLabel("Email", { exact: true }).fill(user.email);
   await p.getByLabel("Password", { exact: true }).fill(currentPassword);
