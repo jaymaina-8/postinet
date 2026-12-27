@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import supabase from "@/lib/supabaseClient";
+import { getRecoveryRedirectUrl } from "@/lib/auth-utils";
 
 interface UserProfile {
   niche: string;
@@ -124,7 +125,7 @@ export default function SettingsView() {
 
     try {
       const { error } = await supabase.auth.resetPasswordForEmail(userEmail, {
-        redirectTo: `${(process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") || window.location.origin)}/auth/reset-password`,
+        redirectTo: getRecoveryRedirectUrl(window.location.origin),
       });
 
       if (error) {

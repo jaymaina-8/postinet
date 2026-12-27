@@ -29,6 +29,13 @@ export function getRedirectUrl(path: string = "/auth/callback"): string {
   return `${base}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
+/** Return recovery to the browser host that holds the SDK's host-only verifier cookie. */
+export function getRecoveryRedirectUrl(origin: string, next?: string): string {
+  const url = new URL("/auth/reset-password", origin);
+  if (next) url.searchParams.set("next", getSafeNext(next));
+  return url.toString();
+}
+
 /**
  * Safely parse a "next" (internal) redirect path.
  * Prevents open redirects by only allowing absolute-in-app paths like "/dashboard".
