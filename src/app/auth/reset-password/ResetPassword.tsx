@@ -1,19 +1,20 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import supabase from "@/lib/supabaseClient";
 import { takeRecoveryExchange } from "@/lib/supabase/client";
 import { sameSession, sessionIdentity, updateRecoveryPassword, type RecoveryIdentity } from "@/lib/auth/recovery-session";
 import { getSafeNext } from "@/lib/auth-utils";
-import { AuthPageShell } from "@/components/auth/AuthPageShell";
-import { PasswordInput } from "@/components/auth/PasswordInput";
+import { ResetShell } from "./ResetShell";
+import { ResetPasswordInput } from "./ResetPasswordInput";
+import styles from "./reset.module.css";
 
 type ResetStep = "verifying" | "form" | "done" | "error";
+const invalidLinkMessage = "This link may be invalid, expired, or already used. Request a new reset link to choose a password.";
 
 export default function ResetPassword({ hadCode, recoveryIntent }: { hadCode: boolean; recoveryIntent: boolean }) {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const next = getSafeNext(searchParams.get("next"), "/dashboard");
   const [step, setStep] = useState<ResetStep>("verifying");
@@ -21,6 +22,11 @@ export default function ResetPassword({ hadCode, recoveryIntent }: { hadCode: bo
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [invalidField, setInvalidField] = useState<"new-password" | "confirm-password" | null>(null);
+  const outcomeHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (step === "done" || step === "error") outcomeHeading.current?.focus();
+  }, [step]);
   const verification = useRef<{ token: string; request: ReturnType<typeof supabase.auth.verifyOtp> } | null>(null);
   const permission = useRef<{ identity: RecoveryIdentity; lifetime: AbortController } | null>(null);
   const submitting = useRef(false);
@@ -33,7 +39,7 @@ export default function ResetPassword({ hadCode, recoveryIntent }: { hadCode: bo
     setPassword("");
     setConfirm("");
     setLoading(false);
-    setError("We couldn't confirm the same recovery session. Request a new reset link.");
+    setError("We couldn't finish your password update safely. Request a new reset link and try again.");
     setStep("error");
   }
 
@@ -72,7 +78,7 @@ export default function ResetPassword({ hadCode, recoveryIntent }: { hadCode: bo
         if (!active) return;
         verification.current = null;
         if (verifyError || !data.session) {
-          setError("This password reset link is invalid or has expired. Request a new link to continue.");
+          setError(invalidLinkMessage);
           setStep("error");
         } else await authorize(sessionIdentity(data.session));
         return;
@@ -91,14 +97,14 @@ export default function ResetPassword({ hadCode, recoveryIntent }: { hadCode: bo
         const identity = takeRecoveryExchange();
         if (!initError && !new URL(location.href).searchParams.has("code")) await authorize(identity);
         else {
-          setError("This password reset link is invalid or has expired. Request a new link to continue.");
+          setError(invalidLinkMessage);
           setStep("error");
         }
         return;
       }
 
       if (active) {
-        setError("This password reset link is invalid or has expired. Request a new link to continue.");
+        setError(invalidLinkMessage);
         setStep("error");
       }
     }
@@ -120,10 +126,14 @@ export default function ResetPassword({ hadCode, recoveryIntent }: { hadCode: bo
     if (!bound || bound.lifetime.signal.aborted) return invalidate();
     setError("");
     if (password !== confirm) {
+      setInvalidField("confirm-password");
+      (event.currentTarget.elements.namedItem("confirm-password") as HTMLInputElement)?.focus();
       setError("The passwords don't match. Enter the same password in both fields.");
       return;
     }
     if (password.length < 6) {
+      setInvalidField("new-password");
+      (event.currentTarget.elements.namedItem("new-password") as HTMLInputElement)?.focus();
       setError("Use at least 6 characters for your password.");
       return;
     }
@@ -137,7 +147,6 @@ export default function ResetPassword({ hadCode, recoveryIntent }: { hadCode: bo
       setPassword("");
       setConfirm("");
       setStep("done");
-      window.setTimeout(() => router.replace(`/auth/login?next=${encodeURIComponent(next)}`), 2200);
     } catch {
       if (!bound.lifetime.signal.aborted) invalidate();
     } finally {
@@ -148,45 +157,58 @@ export default function ResetPassword({ hadCode, recoveryIntent }: { hadCode: bo
 
   const loginHref = `/auth/login?next=${encodeURIComponent(next)}`;
   const recoveryHref = `/auth/forgot-password?next=${encodeURIComponent(next)}`;
+  const primary = `${styles.button} ${styles.buttonPrimary} ${styles.primary}`;
+  const secondary = <p className={styles.accountPrompt}><Link href={loginHref} className={styles.textLink}>Back to sign in</Link></p>;
+  const missingBrowser = hadCode && !recoveryIntent;
 
-  if (step === "verifying") {
-    return <AuthPageShell><p className="text-zinc-400" role="status" aria-live="polite">Checking your reset link…</p></AuthPageShell>;
-  }
-
-  if (step === "error") {
-    return (
-      <AuthPageShell>
-        <h1 className="text-2xl font-semibold">{hadCode && !recoveryIntent ? "Open your reset link in the original browser" : "Reset link expired"}</h1>
-        <p className="mt-1 mb-6 text-zinc-400" role="alert">{error || "We couldn't verify this reset link. Request another reset email to choose a new password."}</p>
-        <Link href={recoveryHref} className="text-emerald-400 underline">Request a new reset link</Link>
-        <p className="mt-6"><Link href={loginHref} className="text-emerald-400 underline">Back to sign in</Link></p>
-      </AuthPageShell>
-    );
-  }
-
-  if (step === "done") {
-    return (
-      <AuthPageShell>
-        <h1 className="text-2xl font-semibold">Password updated</h1>
-        <p className="mt-1 mb-6 text-zinc-400" role="status" aria-live="polite">Your password has been changed. Taking you to sign in…</p>
-        <Link href={loginHref} className="text-emerald-400 underline">Sign in now</Link>
-      </AuthPageShell>
-    );
+  function edit(value: string, setter: (value: string) => void) {
+    setter(value);
+    if (error) { setError(""); setInvalidField(null); }
   }
 
   return (
-    <AuthPageShell>
-      <h1 className="text-2xl font-semibold">Choose a new password</h1>
-      <p className="mt-1 mb-6 text-zinc-400">Use at least 6 characters. You&apos;ll use this password the next time you sign in.</p>
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <PasswordInput id="new-password" label="New password" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={6} autoComplete="new-password" placeholder="Create a password" aria-invalid={Boolean(error) || undefined} />
-        <PasswordInput id="confirm-password" label="Confirm new password" value={confirm} onChange={(event) => setConfirm(event.target.value)} required minLength={6} autoComplete="new-password" placeholder="Enter it again" aria-invalid={Boolean(error) || undefined} />
-        {error && <div className="text-sm text-red-400" role="alert">{error}</div>}
-        <button type="submit" className="w-full h-11 rounded-lg bg-white text-zinc-900 font-medium" disabled={loading} aria-busy={loading}>
-          {loading ? "Updating password…" : "Update password"}
-        </button>
-      </form>
-      <p className="mt-6"><Link href={loginHref} className="text-emerald-400 underline">Back to sign in</Link></p>
-    </AuthPageShell>
+    <ResetShell>
+      <div className={styles.kicker}>
+        <span className={styles.mark} data-state={step} aria-hidden="true">
+          {step === "verifying" ? <span className={styles.spinner} /> : (
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              {step === "done" ? <path d="m4.5 12 5 5 10-11" /> : step === "error" ?
+                <><circle cx="12" cy="12" r="9" /><path d="M12 7.5v5M12 16h.01" /></> :
+                <><rect x="5" y="10" width="14" height="11" rx="3" /><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3" /></>}
+            </svg>
+          )}
+        </span>
+        Account recovery
+      </div>
+      {step === "verifying" ? <>
+        <h1 className={styles.title}>Verifying your reset link</h1>
+        <p className={styles.intro} role="status">Please wait while we check your link.</p>
+      </> : step === "error" ? <>
+        <h1 ref={outcomeHeading} tabIndex={-1} className={styles.title}>{missingBrowser ? "Open your reset link in the original browser" : "This reset link can't be used"}</h1>
+        <p className={styles.intro} role="alert">{error || invalidLinkMessage}</p>
+        <Link href={recoveryHref} className={primary}>Request a new reset link</Link>
+        {secondary}
+      </> : step === "done" ? <>
+        <h1 ref={outcomeHeading} tabIndex={-1} className={styles.title}>Password updated successfully</h1>
+        <p className={styles.intro} role="status">Your new password is ready to use. Sign in to continue.</p>
+        <Link href={loginHref} className={primary}>Sign in</Link>
+      </> : <>
+        <h1 className={styles.title}>Choose a new password</h1>
+        <p className={styles.intro} id="password-guidance">Use at least 6 characters. Enter the same password in both fields.</p>
+        <form onSubmit={handleSubmit} className={styles.formStack} aria-busy={loading}>
+          <ResetPasswordInput id="new-password" label="New password" value={password} onChange={e => edit(e.target.value, setPassword)}
+            required minLength={6} autoComplete="new-password" readOnly={loading} placeholder="Create a password"
+            aria-describedby="password-guidance" error={invalidField === "new-password" ? error : undefined} />
+          <ResetPasswordInput id="confirm-password" label="Confirm new password" value={confirm} onChange={e => edit(e.target.value, setConfirm)}
+            required minLength={6} autoComplete="new-password" readOnly={loading} placeholder="Enter it again"
+            error={invalidField === "confirm-password" ? error : undefined} />
+          <button type="submit" className={primary} disabled={loading} aria-busy={loading}>
+            {loading && <span className={styles.spinner} aria-hidden="true" />}
+            {loading ? "Updating password…" : "Update password"}
+          </button>
+        </form>
+        {secondary}
+      </>}
+    </ResetShell>
   );
 }
