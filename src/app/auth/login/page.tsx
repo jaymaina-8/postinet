@@ -145,7 +145,7 @@ function LoginContent() {
             Password
           </label>
           <Link
-            href="/auth/forgot-password"
+            href={`/auth/forgot-password?next=${encodeURIComponent(next)}`}
             className="text-sm text-zinc-400 hover:text-zinc-300 transition-colors shrink-0"
           >
             Forgot password?

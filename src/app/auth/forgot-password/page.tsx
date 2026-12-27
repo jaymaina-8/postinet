@@ -1,12 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import supabase from "@/lib/supabaseClient";
+import { getRecoveryRedirectUrl, getSafeNext } from "@/lib/auth-utils";
 import { AuthPageShell } from "@/components/auth/AuthPageShell";
 import { Button } from "@/components/ui/button";
 
-export default function ForgotPasswordPage() {
+function ForgotPasswordContent() {
+  const next = getSafeNext(useSearchParams().get("next"));
+  const loginHref = `/auth/login?next=${encodeURIComponent(next)}`;
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -17,7 +21,7 @@ export default function ForgotPasswordPage() {
     setLoading(true);
     setError("");
     setSent(false);
-    const redirectTo = `${(process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") || (typeof window !== "undefined" ? window.location.origin : ""))}/auth/reset-password`;
+    const redirectTo = getRecoveryRedirectUrl(window.location.origin, next);
     const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
     setLoading(false);
     if (error) {
@@ -37,12 +41,12 @@ export default function ForgotPasswordPage() {
 
       {sent ? (
         <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4">
-          <p className="text-sm text-emerald-200 font-medium">Check your email</p>
+          <h2 className="text-sm text-emerald-200 font-medium">Check your email</h2>
           <p className="text-sm text-emerald-200/90 mt-1">
             We&apos;ve sent a password reset link to <strong>{email}</strong>. Click the link in the email to set a new password.
           </p>
           <Link
-            href="/auth/login"
+            href={loginHref}
             className="inline-block mt-4 text-sm text-emerald-400 hover:text-emerald-300 font-medium underline"
           >
             Back to sign in
@@ -79,10 +83,14 @@ export default function ForgotPasswordPage() {
 
       <p className="text-sm text-zinc-400 mt-6">
         Remember your password?{" "}
-        <Link href="/auth/login" className="text-emerald-400 hover:text-emerald-300 font-medium underline">
+        <Link href={loginHref} className="text-emerald-400 hover:text-emerald-300 font-medium underline">
           Sign in
         </Link>
       </p>
     </AuthPageShell>
   );
+}
+
+export default function ForgotPasswordPage() {
+  return <Suspense fallback={<AuthPageShell>Loading password recovery...</AuthPageShell>}><ForgotPasswordContent /></Suspense>;
 }

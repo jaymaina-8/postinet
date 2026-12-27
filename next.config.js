@@ -45,6 +45,7 @@ const nextConfig = {
   // Suppress dynamic API sync access warnings in dev mode (Next.js 16 specific)
   // These warnings occur when browser devtools inspect params/searchParams
   logging: {
+    incomingRequests: { ignore: [/^\/auth\/(?:reset-password|callback)(?:[/?]|$)/] },
     fetches: {
       fullUrl: false,
     },
